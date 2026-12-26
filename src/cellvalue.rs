@@ -75,6 +75,13 @@ impl CellValueToVal<String> for CellValue {
             CellValue::Varying(v) => Ok(v.to_string()),
             CellValue::BlobBinary(v) => Ok(String::from_utf8_lossy(&v).to_string()),
             CellValue::BlobText(v) => Ok(String::from_utf8_lossy(&v).to_string()),
+            CellValue::Time(v) => Ok(v.to_string()),
+            CellValue::Date(v) => Ok(v.to_string()),
+            CellValue::TimeStamp(v) => Ok(v.to_string()),
+            CellValue::TimeTz((time, timezone)) => Ok(format!("{time} {timezone}")),
+            CellValue::TimeStampTz(v) => Ok(v.to_rfc3339()),
+            CellValue::Decimal(v) => Ok(v.to_string()),
+            CellValue::Int128(v) => Ok(v.to_string()),
             _ => Err(Error::ValueError(ValueError::new("Can't convert string"))),
         }
     }
@@ -94,18 +101,16 @@ impl CellValueToVal<i64> for CellValue {
 impl CellValueToVal<i32> for CellValue {
     fn to_val(self) -> Result<i32, Error> {
         let value = CellValueToVal::<i64>::to_val(self)?;
-        i32::try_from(value).map_err(|_| {
-            Error::ValueError(ValueError::new("Integer is out of range for i32"))
-        })
+        i32::try_from(value)
+            .map_err(|_| Error::ValueError(ValueError::new("Integer is out of range for i32")))
     }
 }
 
 impl CellValueToVal<i16> for CellValue {
     fn to_val(self) -> Result<i16, Error> {
         let value = CellValueToVal::<i64>::to_val(self)?;
-        i16::try_from(value).map_err(|_| {
-            Error::ValueError(ValueError::new("Integer is out of range for i16"))
-        })
+        i16::try_from(value)
+            .map_err(|_| Error::ValueError(ValueError::new("Integer is out of range for i16")))
     }
 }
 
@@ -226,9 +231,7 @@ macro_rules! impl_cell_value_to_val_vec {
         impl CellValueToVal<Vec<$t>> for CellValue {
             fn to_val(self) -> Result<Vec<$t>, Error> {
                 match self {
-                    CellValue::Array(v) => {
-                        v.into_iter().map(|item| item.to_val()).collect()
-                    }
+                    CellValue::Array(v) => v.into_iter().map(|item| item.to_val()).collect(),
                     _ => Err(Error::ValueError(ValueError::new("Can't convert array"))),
                 }
             }
@@ -274,18 +277,27 @@ mod tests {
 
     #[test]
     fn rejects_integer_values_outside_target_type() {
-        assert!(
-            CellValueToVal::<i32>::to_val(CellValue::Int64(i32::MAX as i64 + 1)).is_err()
+        assert!(CellValueToVal::<i32>::to_val(CellValue::Int64(i32::MAX as i64 + 1)).is_err());
+        assert!(CellValueToVal::<i32>::to_val(CellValue::Int64(i32::MIN as i64 - 1)).is_err());
+        assert!(CellValueToVal::<i16>::to_val(CellValue::Int64(i16::MAX as i64 + 1)).is_err());
+        assert!(CellValueToVal::<i16>::to_val(CellValue::Int64(i16::MIN as i64 - 1)).is_err());
+    }
+
+    #[test]
+    fn converts_temporal_and_decimal_values_to_string() {
+        assert_eq!(
+            CellValueToVal::<String>::to_val(CellValue::Date(
+                chrono::NaiveDate::from_ymd_opt(2024, 3, 15).unwrap(),
+            ))
+            .unwrap(),
+            "2024-03-15"
         );
-        assert!(
-            CellValueToVal::<i32>::to_val(CellValue::Int64(i32::MIN as i64 - 1)).is_err()
-        );
-        assert!(
-            CellValueToVal::<i16>::to_val(CellValue::Int64(i16::MAX as i64 + 1)).is_err()
-        );
-        assert!(
-            CellValueToVal::<i16>::to_val(CellValue::Int64(i16::MIN as i64 - 1)).is_err()
+        assert_eq!(
+            CellValueToVal::<String>::to_val(CellValue::Decimal(rust_decimal::Decimal::new(
+                12345, 3
+            ),))
+            .unwrap(),
+            "12.345"
         );
     }
 }
-

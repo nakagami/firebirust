@@ -93,10 +93,7 @@ impl StatementAsync<'_> {
         Ok(())
     }
 
-    async fn fetch_segment(
-        &self,
-        trans_handle: i32,
-    ) -> Result<(Vec<Vec<CellValue>>, bool), Error> {
+    async fn fetch_segment(&self, trans_handle: i32) -> Result<(Vec<Vec<CellValue>>, bool), Error> {
         let blr = self.calc_blr();
         let (mut rows, more_data) = self
             .conn
@@ -228,6 +225,29 @@ impl StatementAsync<'_> {
             .await?;
         self.active = false;
         Ok(())
+    }
+
+    /// Close this statement and commit its explicit transaction.
+    pub async fn close_and_commit_transaction(mut self, trans_handle: i32) -> Result<(), Error> {
+        self.ensure_active()?;
+        let close_result = self.conn._free_statement(self.stmt_handle, DSQL_DROP).await;
+        self.active = false;
+        match close_result {
+            Ok(()) => self.conn._commit_transaction(trans_handle).await,
+            Err(close_error) => match self.conn._rollback_transaction(trans_handle).await {
+                Ok(()) => Err(close_error),
+                Err(rollback_error) => Err(rollback_error),
+            },
+        }
+    }
+
+    /// Close this statement and roll back its explicit transaction.
+    pub async fn close_and_rollback_transaction(mut self, trans_handle: i32) -> Result<(), Error> {
+        self.ensure_active()?;
+        let close_result = self.conn._free_statement(self.stmt_handle, DSQL_DROP).await;
+        self.active = false;
+        let rollback_result = self.conn._rollback_transaction(trans_handle).await;
+        close_result.and(rollback_result)
     }
 
     pub fn column_count(&self) -> usize {

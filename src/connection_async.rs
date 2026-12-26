@@ -25,7 +25,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 
-use super::array::{array_type_from_blr, ArrayDimension, ArrayMeta};
+use super::array::{ArrayDimension, ArrayMeta, array_type_from_blr};
 use super::cellvalue::CellValue;
 use super::conn_params::ConnParams;
 use super::error::Error;
@@ -147,9 +147,9 @@ impl ConnectionAsync {
         )
         .await?;
 
-        let page_size: u32 = conn_options["page_size"].parse().map_err(|_| {
-            Error::ValueError(super::error::ValueError::new("invalid page_size"))
-        })?;
+        let page_size: u32 = conn_options["page_size"]
+            .parse()
+            .map_err(|_| Error::ValueError(super::error::ValueError::new("invalid page_size")))?;
 
         wp.op_create(
             &conn_params.db_name,
@@ -295,6 +295,11 @@ impl ConnectionAsync {
         Ok(trans_handle)
     }
 
+    /// Begin an explicit, non-autocommit transaction and return its handle.
+    pub async fn begin_transaction(&mut self) -> Result<i32, Error> {
+        self._begin_trans().await
+    }
+
     pub(crate) async fn _rollback(&mut self, trans_handle: i32) -> Result<(), Error> {
         self.drain_pending_cleanups().await?;
         let mut wp = self.wp.borrow_mut();
@@ -309,6 +314,16 @@ impl ConnectionAsync {
         wp.op_rollback(trans_handle).await?;
         wp.op_response().await?;
         Ok(())
+    }
+
+    /// Commit an explicit transaction.
+    pub async fn commit_transaction(&self, trans_handle: i32) -> Result<(), Error> {
+        self._commit_transaction(trans_handle).await
+    }
+
+    /// Roll back an explicit transaction.
+    pub async fn rollback_transaction(&self, trans_handle: i32) -> Result<(), Error> {
+        self._rollback_transaction(trans_handle).await
     }
 
     pub async fn rollback(&mut self) -> Result<(), Error> {
@@ -518,7 +533,8 @@ impl ConnectionAsync {
     ) -> Result<Vec<u8>, Error> {
         self.drain_pending_cleanups().await?;
         let mut wp = self.wp.borrow_mut();
-        wp.put_array_slice(self.trans_handle, meta, data, element_count).await
+        wp.put_array_slice(self.trans_handle, meta, data, element_count)
+            .await
     }
 
     pub async fn resolve_array_meta(
@@ -532,7 +548,8 @@ impl ConnectionAsync {
             fieldname: field_name.to_string(),
             ..Default::default()
         };
-        self._resolve_array_meta(self.trans_handle, std::slice::from_mut(&mut var)).await?;
+        self._resolve_array_meta(self.trans_handle, std::slice::from_mut(&mut var))
+            .await?;
         Ok(var.array_meta)
     }
 
@@ -540,8 +557,60 @@ impl ConnectionAsync {
         self._prepare(query, self.trans_handle).await
     }
 
+    /// Prepare a statement on an explicit transaction.
+    pub async fn prepare_on_transaction(
+        &mut self,
+        query: &str,
+        trans_handle: i32,
+    ) -> Result<StatementAsync<'_>, Error> {
+        self._prepare_with_autocommit(query, trans_handle, false)
+            .await
+    }
+
+    /// Prepare a statement in a newly owned explicit transaction.
+    pub async fn prepare_owned_transaction(
+        &mut self,
+        query: &str,
+    ) -> Result<(i32, StatementAsync<'_>), Error> {
+        let trans_handle = self._begin_trans().await?;
+        let (stmt_handle, stmt_type, mut xsqlda) =
+            match self._prepare_raw(query, trans_handle).await {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    self._rollback_transaction(trans_handle).await?;
+                    return Err(error);
+                }
+            };
+        if let Err(error) = self._resolve_array_meta(trans_handle, &mut xsqlda).await {
+            self._rollback_transaction(trans_handle).await?;
+            return Err(error);
+        }
+        Ok((
+            trans_handle,
+            StatementAsync::new(self, trans_handle, stmt_handle, stmt_type, xsqlda, false),
+        ))
+    }
+
+    /// Execute a batch on an explicit transaction without committing it.
+    pub async fn execute_batch_on_transaction(
+        &mut self,
+        query: &str,
+        trans_handle: i32,
+    ) -> Result<(), Error> {
+        self._execute_batch(query, trans_handle).await
+    }
+
     pub async fn transaction(&mut self) -> Result<TransactionAsync<'_>, Error> {
         TransactionAsync::new(self).await
+    }
+
+    /// Drop the database attached to this connection.
+    pub async fn drop_database(&mut self) -> Result<(), Error> {
+        self.drain_pending_cleanups().await?;
+        let mut wp = self.wp.borrow_mut();
+        wp.op_drop_database().await?;
+        wp.op_response().await?;
+        Ok(())
     }
 
     // methods for Statement
@@ -635,10 +704,7 @@ impl ConnectionAsync {
         }
 
         loop {
-            let trans_handle = self
-                .pending_transaction_rollbacks
-                .borrow_mut()
-                .pop_front();
+            let trans_handle = self.pending_transaction_rollbacks.borrow_mut().pop_front();
             let Some(trans_handle) = trans_handle else {
                 break;
             };
