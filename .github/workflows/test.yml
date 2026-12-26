@@ -47,6 +47,9 @@ jobs:
     steps:
     - uses: actions/checkout@v4
 
+    - name: Install latest stable Rust
+      uses: dtolnay/rust-toolchain@stable
+
     - name: Build
       run: cargo build --verbose
 
