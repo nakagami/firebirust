@@ -62,6 +62,54 @@ fn info_sql_select_describe_vars() -> [u8; 13] {
     ]
 }
 
+pub(crate) fn parse_rowcount(buf: &[u8], stmt_type: u32) -> Result<usize, Error> {
+    if buf.first().copied() != Some(ISC_INFO_SQL_RECORDS) || buf.len() < 3 {
+        return Ok(0);
+    }
+
+    let records_len = utils::bytes_to_uint16(&buf[1..3]) as usize;
+    let records_end = 3usize.saturating_add(records_len).min(buf.len());
+    let mut offset = 3;
+    let mut selected = 0usize;
+    let mut affected = 0usize;
+
+    while offset < records_end {
+        let item = buf[offset];
+        offset += 1;
+        if item == ISC_INFO_END as u8 {
+            break;
+        }
+        if offset + 2 > records_end {
+            return Err(Error::ValueError(ValueError::new(
+                "truncated SQL records length",
+            )));
+        }
+        let value_len = utils::bytes_to_uint16(&buf[offset..offset + 2]) as usize;
+        offset += 2;
+        if offset + value_len > records_end {
+            return Err(Error::ValueError(ValueError::new(
+                "truncated SQL records value",
+            )));
+        }
+        let value = utils::bytes_to_uint32(&buf[offset..offset + value_len]) as usize;
+        offset += value_len;
+
+        match item as u32 {
+            ISC_INFO_REQ_SELECT_COUNT => selected = value,
+            ISC_INFO_REQ_INSERT_COUNT
+            | ISC_INFO_REQ_UPDATE_COUNT
+            | ISC_INFO_REQ_DELETE_COUNT => affected += value,
+            _ => {}
+        }
+    }
+
+    if stmt_type == ISC_INFO_SQL_STMT_SELECT {
+        Ok(selected)
+    } else {
+        Ok(affected)
+    }
+}
+
 pub struct WireProtocol {
     write_buf: Vec<u8>,
 
@@ -507,19 +555,8 @@ impl WireProtocol {
 
     pub fn rowcount(&mut self, stmt_handle: i32, stmt_type: u32) -> Result<usize, Error> {
         self.op_info_sql(stmt_handle, &[ISC_INFO_SQL_RECORDS])?;
-        let (_, buf, _) = self.op_response()?;
-        let rowcount = if buf.len() >= 32 {
-            if stmt_type == ISC_INFO_SQL_STMT_SELECT {
-                utils::bytes_to_int32(&buf[20..24]) as usize
-            } else {
-                (utils::bytes_to_int32(&buf[27..31])
-                    + utils::bytes_to_int32(&buf[6..10])
-                    + utils::bytes_to_int32(&buf[13..17])) as usize
-            }
-        } else {
-            0
-        };
-        Ok(rowcount)
+        let (_, _, buf) = self.op_response()?;
+        parse_rowcount(&buf, stmt_type)
     }
 
     pub fn get_blob_segments(

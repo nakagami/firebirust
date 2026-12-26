@@ -464,6 +464,25 @@ fn test_connnect() {
             .unwrap();
         assert_eq!(value, expected);
     }
+
+    drop(stmt);
+    let result = conn
+        .execute_with_result(
+            "insert into foo(a, b) values (?, ?)",
+            (10, "affected-row"),
+        )
+        .unwrap();
+    assert_eq!(result.rows_affected(), 1);
+
+    let mut stmt = conn.prepare("select b from foo where a = ?").unwrap();
+    let row = stmt.query_one((10,)).unwrap();
+    assert_eq!(row.get::<String>(0).unwrap(), "affected-row");
+    assert!(stmt.query_optional((99,)).unwrap().is_none());
+    assert!(stmt.query_optional((10,)).unwrap().is_some());
+
+    drop(stmt);
+    let mut stmt = conn.prepare("select a from foo where a >= 2").unwrap();
+    assert!(stmt.query_one(()).is_err());
 }
 
 // test_issue264 verifies that when a server-side error occurs after at least

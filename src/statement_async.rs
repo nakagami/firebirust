@@ -179,6 +179,21 @@ impl StatementAsync<'_> {
         Ok(())
     }
 
+    pub async fn execute_with_result<P: Params>(
+        &mut self,
+        params: P,
+    ) -> Result<QueryResult, Error> {
+        self.query(params).await
+    }
+
+    pub async fn query_one<P: Params>(&mut self, params: P) -> Result<Row, Error> {
+        self.query(params).await?.into_one()
+    }
+
+    pub async fn query_optional<P: Params>(&mut self, params: P) -> Result<Option<Row>, Error> {
+        self.query(params).await?.into_optional()
+    }
+
     pub async fn close(mut self) -> Result<(), Error> {
         self.ensure_active()?;
         self.conn

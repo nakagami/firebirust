@@ -77,6 +77,18 @@ for row in stmt.query(()).unwrap() {
 }
 ```
 
+For a query that must return zero or one row, use `query_optional`. For a
+query that must return exactly one row, use `query_one`.
+
+```
+let mut stmt = conn.prepare("select b from foo where a = ?").unwrap();
+let row = stmt.query_one((1,)).unwrap();
+let b: String = row.get(0).unwrap();
+```
+
+Statement and connection `execute_with_result` methods return a `QueryResult`
+with `rows_affected()` while retaining the existing `execute` API.
+
 Execute Query and map
 ```
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};

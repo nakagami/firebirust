@@ -30,6 +30,7 @@ use super::cellvalue::CellValue;
 use super::conn_params::ConnParams;
 use super::error::Error;
 use super::params::Params;
+use super::query_result::QueryResult;
 use super::statement::Statement;
 use super::transaction::*;
 use super::wireprotocol::*;
@@ -166,13 +167,13 @@ impl Connection {
         self.commit()
     }
 
-    pub(crate) fn _execute<P: Params>(
+    pub(crate) fn _execute_with_result<P: Params>(
         &mut self,
         query: &str,
         params: P,
         trans_handle: i32,
         autocommit: bool,
-    ) -> Result<(), Error> {
+    ) -> Result<QueryResult, Error> {
         let mut stmt = {
             let mut wp = self.wp.borrow_mut();
             wp.op_allocate_statement()?;
@@ -191,7 +192,7 @@ impl Connection {
                 let (h, _, _) = wp.op_response()?;
                 stmt_handle = h;
             }
-            let (_, buf, _) = wp.op_response()?;
+            let (_, _, buf) = wp.op_response()?;
             let (stmt_type, xsqlda) = wp.parse_xsqlda(&buf, stmt_handle)?;
 
             Statement::new(
@@ -204,13 +205,30 @@ impl Connection {
             )
         };
 
-        stmt.execute(params)?;
+        stmt.query(params)
+    }
 
-        Ok(())
+    pub(crate) fn _execute<P: Params>(
+        &mut self,
+        query: &str,
+        params: P,
+        trans_handle: i32,
+        autocommit: bool,
+    ) -> Result<(), Error> {
+        self._execute_with_result(query, params, trans_handle, autocommit)
+            .map(|_| ())
     }
 
     pub fn execute<P: Params>(&mut self, query: &str, params: P) -> Result<(), Error> {
         self._execute(query, params, self.trans_handle, true)
+    }
+
+    pub fn execute_with_result<P: Params>(
+        &mut self,
+        query: &str,
+        params: P,
+    ) -> Result<QueryResult, Error> {
+        self._execute_with_result(query, params, self.trans_handle, true)
     }
 
     pub(crate) fn _commit(&self, trans_handle: i32) -> Result<(), Error> {

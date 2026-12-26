@@ -30,6 +30,7 @@ use super::cellvalue::CellValue;
 use super::conn_params::ConnParams;
 use super::error::Error;
 use super::params::Params;
+use super::query_result::QueryResult;
 use super::statement_async::StatementAsync;
 use super::transaction_async::*;
 use super::wireprotocol_async::*;
@@ -194,13 +195,13 @@ impl ConnectionAsync {
         self.commit().await
     }
 
-    pub(crate) async fn _execute<P: Params>(
+    pub(crate) async fn _execute_with_result<P: Params>(
         &mut self,
         query: &str,
         params: P,
         trans_handle: i32,
         autocommit: bool,
-    ) -> Result<(), Error> {
+    ) -> Result<QueryResult, Error> {
         self.drain_pending_cleanups().await?;
         let mut stmt = {
             let mut wp = self.wp.borrow_mut();
@@ -221,7 +222,7 @@ impl ConnectionAsync {
                 let (h, _, _) = wp.op_response().await?;
                 stmt_handle = h;
             }
-            let (_, buf, _) = wp.op_response().await?;
+            let (_, _, buf) = wp.op_response().await?;
             let (stmt_type, xsqlda) = wp.parse_xsqlda(&buf, stmt_handle).await?;
 
             StatementAsync::new(
@@ -234,13 +235,32 @@ impl ConnectionAsync {
             )
         };
 
-        stmt.execute(params).await?;
+        stmt.query(params).await
+    }
 
-        Ok(())
+    pub(crate) async fn _execute<P: Params>(
+        &mut self,
+        query: &str,
+        params: P,
+        trans_handle: i32,
+        autocommit: bool,
+    ) -> Result<(), Error> {
+        self._execute_with_result(query, params, trans_handle, autocommit)
+            .await
+            .map(|_| ())
     }
 
     pub async fn execute<P: Params>(&mut self, query: &str, params: P) -> Result<(), Error> {
         self._execute(query, params, self.trans_handle, true).await
+    }
+
+    pub async fn execute_with_result<P: Params>(
+        &mut self,
+        query: &str,
+        params: P,
+    ) -> Result<QueryResult, Error> {
+        self._execute_with_result(query, params, self.trans_handle, true)
+            .await
     }
 
     pub(crate) async fn _commit(&self, trans_handle: i32) -> Result<(), Error> {

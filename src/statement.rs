@@ -172,6 +172,18 @@ impl Statement<'_> {
         Ok(())
     }
 
+    pub fn execute_with_result<P: Params>(&mut self, params: P) -> Result<QueryResult, Error> {
+        self.query(params)
+    }
+
+    pub fn query_one<P: Params>(&mut self, params: P) -> Result<Row, Error> {
+        self.query(params)?.into_one()
+    }
+
+    pub fn query_optional<P: Params>(&mut self, params: P) -> Result<Option<Row>, Error> {
+        self.query(params)?.into_optional()
+    }
+
     pub fn column_count(&self) -> usize {
         self.xsqlda.len()
     }

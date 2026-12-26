@@ -23,6 +23,7 @@
 use super::ConnectionAsync;
 use super::error::Error;
 use super::params::Params;
+use super::query_result::QueryResult;
 use super::statement_async::StatementAsync;
 
 pub struct TransactionAsync<'conn> {
@@ -61,6 +62,17 @@ impl TransactionAsync<'_> {
         self.ensure_active()?;
         self.conn
             ._execute(query, params, self.trans_handle, false)
+            .await
+    }
+
+    pub async fn execute_with_result<P: Params>(
+        &mut self,
+        query: &str,
+        params: P,
+    ) -> Result<QueryResult, Error> {
+        self.ensure_active()?;
+        self.conn
+            ._execute_with_result(query, params, self.trans_handle, false)
             .await
     }
 

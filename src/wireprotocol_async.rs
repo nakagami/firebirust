@@ -581,19 +581,8 @@ impl WireProtocolAsync {
     pub async fn rowcount(&mut self, stmt_handle: i32, stmt_type: u32) -> Result<usize, Error> {
         self.op_info_sql(stmt_handle, &[ISC_INFO_SQL_RECORDS])
             .await?;
-        let (_, buf, _) = self.op_response().await?;
-        let rowcount = if buf.len() >= 32 {
-            if stmt_type == ISC_INFO_SQL_STMT_SELECT {
-                utils::bytes_to_int32(&buf[20..24]) as usize
-            } else {
-                (utils::bytes_to_int32(&buf[27..31])
-                    + utils::bytes_to_int32(&buf[6..10])
-                    + utils::bytes_to_int32(&buf[13..17])) as usize
-            }
-        } else {
-            0
-        };
-        Ok(rowcount)
+        let (_, _, buf) = self.op_response().await?;
+        super::wireprotocol::parse_rowcount(&buf, stmt_type)
     }
 
     pub async fn get_blob_segments(

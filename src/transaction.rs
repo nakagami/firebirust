@@ -23,6 +23,7 @@
 use super::Connection;
 use super::error::Error;
 use super::params::Params;
+use super::query_result::QueryResult;
 use super::statement::Statement;
 
 pub struct Transaction<'conn> {
@@ -61,6 +62,16 @@ impl Transaction<'_> {
         self.ensure_active()?;
         self.conn
             ._execute(query, params, self.trans_handle, false)
+    }
+
+    pub fn execute_with_result<P: Params>(
+        &mut self,
+        query: &str,
+        params: P,
+    ) -> Result<QueryResult, Error> {
+        self.ensure_active()?;
+        self.conn
+            ._execute_with_result(query, params, self.trans_handle, false)
     }
 
     pub fn commit(&mut self) -> Result<(), Error> {
