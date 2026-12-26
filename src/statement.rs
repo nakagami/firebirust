@@ -147,6 +147,7 @@ impl Statement<'_> {
     }
 
     pub fn query_with_param_slice(&mut self, param_slice: &[&Param]) -> Result<QueryResult, Error> {
+        self.params.clear();
         for p in param_slice {
             self.params.push(p.to_value_blr_isnull());
         }

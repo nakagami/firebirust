@@ -93,13 +93,19 @@ impl CellValueToVal<i64> for CellValue {
 
 impl CellValueToVal<i32> for CellValue {
     fn to_val(self) -> Result<i32, Error> {
-        CellValueToVal::<i64>::to_val(self).map(|i| i as i32)
+        let value = CellValueToVal::<i64>::to_val(self)?;
+        i32::try_from(value).map_err(|_| {
+            Error::ValueError(ValueError::new("Integer is out of range for i32"))
+        })
     }
 }
 
 impl CellValueToVal<i16> for CellValue {
     fn to_val(self) -> Result<i16, Error> {
-        CellValueToVal::<i64>::to_val(self).map(|i| i as i16)
+        let value = CellValueToVal::<i64>::to_val(self)?;
+        i16::try_from(value).map_err(|_| {
+            Error::ValueError(ValueError::new("Integer is out of range for i16"))
+        })
     }
 }
 
@@ -241,4 +247,45 @@ impl_cell_value_to_val_vec!(chrono::NaiveDate);
 impl_cell_value_to_val_vec!(chrono::NaiveTime);
 impl_cell_value_to_val_vec!(chrono::NaiveDateTime);
 impl_cell_value_to_val_vec!(rust_decimal::Decimal);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn converts_integer_values_at_type_boundaries() {
+        assert_eq!(
+            CellValueToVal::<i32>::to_val(CellValue::Int64(i32::MAX as i64)).unwrap(),
+            i32::MAX
+        );
+        assert_eq!(
+            CellValueToVal::<i32>::to_val(CellValue::Int64(i32::MIN as i64)).unwrap(),
+            i32::MIN
+        );
+        assert_eq!(
+            CellValueToVal::<i16>::to_val(CellValue::Int64(i16::MAX as i64)).unwrap(),
+            i16::MAX
+        );
+        assert_eq!(
+            CellValueToVal::<i16>::to_val(CellValue::Int64(i16::MIN as i64)).unwrap(),
+            i16::MIN
+        );
+    }
+
+    #[test]
+    fn rejects_integer_values_outside_target_type() {
+        assert!(
+            CellValueToVal::<i32>::to_val(CellValue::Int64(i32::MAX as i64 + 1)).is_err()
+        );
+        assert!(
+            CellValueToVal::<i32>::to_val(CellValue::Int64(i32::MIN as i64 - 1)).is_err()
+        );
+        assert!(
+            CellValueToVal::<i16>::to_val(CellValue::Int64(i16::MAX as i64 + 1)).is_err()
+        );
+        assert!(
+            CellValueToVal::<i16>::to_val(CellValue::Int64(i16::MIN as i64 - 1)).is_err()
+        );
+    }
+}
 

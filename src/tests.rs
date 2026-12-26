@@ -448,6 +448,22 @@ fn test_connnect() {
         .unwrap();
     let count: i64 = stmt.query(()).unwrap().next().unwrap().get(0).unwrap();
     assert_eq!(count, 1);
+
+    drop(stmt);
+    let mut stmt = conn
+        .prepare("select cast(? as integer) from rdb$database")
+        .unwrap();
+    for expected in [41, 42] {
+        let param = Param::from(expected);
+        let value: i32 = stmt
+            .query_with_param_slice(&[&param])
+            .unwrap()
+            .next()
+            .unwrap()
+            .get(0)
+            .unwrap();
+        assert_eq!(value, expected);
+    }
 }
 
 // test_issue264 verifies that when a server-side error occurs after at least
