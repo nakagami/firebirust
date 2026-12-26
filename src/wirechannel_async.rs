@@ -22,12 +22,19 @@
 
 use super::crypt_translater::{Arc4, ChaCha, CryptTranslator};
 use super::error::Error;
-use futures_lite::AsyncReadExt;
-use futures_lite::AsyncWriteExt;
 use async_net::TcpStream;
 use crypto::digest::Digest;
 use crypto::sha2::Sha256;
+use futures_lite::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use hex;
+use std::io;
+
+async fn write_all_bytes_async<W: AsyncWrite + Unpin>(
+    stream: &mut W,
+    buf: &[u8],
+) -> io::Result<()> {
+    stream.write_all(buf).await
+}
 
 pub struct WireChannelAsync {
     stream: TcpStream,
@@ -89,10 +96,65 @@ impl WireChannelAsync {
 
     pub async fn write(&mut self, buf: &[u8]) -> Result<(), Error> {
         if let Some(ref mut trans) = self.write_trans {
-            self.stream.write(&*trans.translate(buf)).await?;
+            let translated = trans.translate(buf);
+            write_all_bytes_async(&mut self.stream, &translated).await?;
         } else {
-            self.stream.write(buf).await?;
+            write_all_bytes_async(&mut self.stream, buf).await?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    struct ShortWriter {
+        bytes: Vec<u8>,
+        max_write: usize,
+    }
+
+    impl AsyncWrite for ShortWriter {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            let len = buf.len().min(self.max_write);
+            self.bytes.extend_from_slice(&buf[..len]);
+            Poll::Ready(Ok(len))
+        }
+
+        fn poll_flush(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_close(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[test]
+    fn write_all_bytes_async_handles_short_writes() {
+        smol::block_on(async {
+            let mut writer = ShortWriter {
+                bytes: Vec::new(),
+                max_write: 2,
+            };
+
+            write_all_bytes_async(&mut writer, b"packet")
+                .await
+                .unwrap();
+
+            assert_eq!(writer.bytes, b"packet");
+        });
     }
 }
