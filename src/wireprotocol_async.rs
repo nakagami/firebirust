@@ -62,6 +62,33 @@ fn info_sql_select_describe_vars() -> [u8; 13] {
     ]
 }
 
+#[derive(Default)]
+struct AsyncProtocolState {
+    pending_responses: usize,
+}
+
+impl AsyncProtocolState {
+    fn request_sent(&mut self) {
+        self.pending_responses += 1;
+    }
+
+    fn response_received(&mut self) {
+        self.pending_responses = self.pending_responses.saturating_sub(1);
+    }
+
+    fn ensure_synchronized(&self, lazy_responses: i32) -> Result<(), Error> {
+        let allowed = usize::try_from(lazy_responses).unwrap_or(0);
+        if self.pending_responses > allowed {
+            Err(Error::IoError(std::io::Error::new(
+                std::io::ErrorKind::ConnectionAborted,
+                "async connection canceled with an unread protocol response",
+            )))
+        } else {
+            Ok(())
+        }
+    }
+}
+
 pub struct WireProtocolAsync {
     write_buf: Vec<u8>,
 
@@ -75,6 +102,7 @@ pub struct WireProtocolAsync {
     accept_architecture: i32,
     pub(crate) accept_type: u32,
     pub(crate) lazy_response_count: i32,
+    protocol_state: AsyncProtocolState,
 
     accept_plugin_name: String,
     auth_data: Option<Vec<u8>>,
@@ -95,6 +123,7 @@ impl WireProtocolAsync {
             accept_architecture: -1,
             accept_type: 0,
             lazy_response_count: 0,
+            protocol_state: AsyncProtocolState::default(),
             accept_plugin_name: "".to_string(),
             auth_data: None,
             timezone: timezone.to_string(),
@@ -158,6 +187,7 @@ impl WireProtocolAsync {
     }
 
     async fn send_packets(&mut self) -> Result<(), Error> {
+        self.protocol_state.request_sent();
         self.channel.write(&self.write_buf).await?;
         self.write_buf.clear();
         Ok(())
@@ -187,6 +217,23 @@ impl WireProtocolAsync {
             self.channel.read(padding).await?;
         }
         Ok(v)
+    }
+
+    pub(crate) fn ensure_synchronized(&self) -> Result<(), Error> {
+        self.protocol_state
+            .ensure_synchronized(self.lazy_response_count)
+    }
+
+    fn track_response<T>(&mut self, result: Result<T, Error>) -> Result<T, Error> {
+        if !matches!(&result, Err(Error::IoError(_))) {
+            self.protocol_state.response_received();
+        }
+        result
+    }
+
+    async fn parse_op_response_tracked(&mut self) -> Result<(i32, Vec<u8>, Vec<u8>), Error> {
+        let result = self.parse_op_response().await;
+        self.track_response(result)
     }
 
     async fn parse_status_vector(&mut self) -> Result<(HashSet<u32>, i32, String), Error> {
@@ -266,6 +313,26 @@ impl WireProtocolAsync {
         client_public: &BigInt,
         client_secret: &BigInt,
     ) -> Result<(), Error> {
+        let result = self
+            .parse_connect_response_inner(
+                username,
+                password,
+                options,
+                client_public,
+                client_secret,
+            )
+            .await;
+        self.track_response(result)
+    }
+
+    async fn parse_connect_response_inner(
+        &mut self,
+        username: &str,
+        password: &str,
+        options: &HashMap<String, String>,
+        client_public: &BigInt,
+        client_secret: &BigInt,
+    ) -> Result<(), Error> {
         let mut opcode = utils::bytes_to_buint32(&self.recv_packets(4).await?);
         while opcode == OP_DUMMY {
             opcode = utils::bytes_to_buint32(&self.recv_packets(4).await?);
@@ -322,6 +389,7 @@ impl WireProtocolAsync {
             // skip keys
             ln = utils::bytes_to_buint32(&self.recv_packets(4).await?) as usize;
             self.recv_packets_alignment(ln).await?;
+            self.protocol_state.response_received();
         }
         ln = utils::bytes_to_uint16(&data[..2]) as usize;
         let servre_salt = &data[2..2 + ln];
@@ -547,7 +615,18 @@ impl WireProtocolAsync {
         if array_id.iter().all(|&b| b == 0) {
             return Ok(CellValue::Array(Vec::new()));
         }
+        let result = self
+            .get_array_slice_inner(trans_handle, array_id, meta)
+            .await;
+        self.track_response(result)
+    }
 
+    async fn get_array_slice_inner(
+        &mut self,
+        trans_handle: i32,
+        array_id: &[u8],
+        meta: &ArrayMeta,
+    ) -> Result<CellValue, Error> {
         let buf = self.suspend_buffer();
 
         let sdl = generate_sdl(meta, &meta.dimensions, true);
@@ -585,7 +664,7 @@ impl WireProtocolAsync {
         match op {
             OP_SLICE_RESPONSE => {}
             OP_RESPONSE => {
-                let parse_res = self.parse_op_response().await;
+                let parse_res = self.parse_op_response_tracked().await;
                 self.resume_buffer(&buf).await;
                 let (_, _, res_buf) = parse_res?;
                 return Err(Error::ValueError(ValueError::new(&format!(
@@ -1113,6 +1192,14 @@ impl WireProtocolAsync {
         &mut self,
         xsqlda: &[XSQLVar],
     ) -> Result<(Vec<Vec<CellValue>>, bool), Error> {
+        let result = self.op_fetch_response_inner(xsqlda).await;
+        self.track_response(result)
+    }
+
+    async fn op_fetch_response_inner(
+        &mut self,
+        xsqlda: &[XSQLVar],
+    ) -> Result<(Vec<Vec<CellValue>>, bool), Error> {
         debug_print!("op_fetch_response()");
         let mut opcode = utils::bytes_to_buint32(&self.recv_packets(4).await?);
         while opcode == OP_DUMMY {
@@ -1120,13 +1207,13 @@ impl WireProtocolAsync {
         }
         while opcode == OP_RESPONSE && self.lazy_response_count > 0 {
             self.lazy_response_count -= 1;
-            self.parse_op_response().await?;
+            self.parse_op_response_tracked().await?;
             opcode = utils::bytes_to_buint32(&self.recv_packets(4).await?);
         }
 
         if opcode != OP_FETCH_RESPONSE {
             if opcode == OP_RESPONSE {
-                self.parse_op_response().await?;
+                self.parse_op_response_tracked().await?;
             }
             return Err(Error::FirebirdError(FirebirdError::new(
                 "opFetchResponse:Internal Error",
@@ -1171,7 +1258,7 @@ impl WireProtocolAsync {
             // Firebird may send op_response (an error) instead of op_fetch_response.
             let next_op = utils::bytes_to_buint32(&self.recv_packets(4).await?);
             if next_op == OP_RESPONSE {
-                self.parse_op_response().await?;
+                self.parse_op_response_tracked().await?;
                 return Err(Error::FirebirdError(FirebirdError::new(
                     "opFetchResponse:Internal Error",
                     0,
@@ -1298,7 +1385,7 @@ impl WireProtocolAsync {
         }
         while opcode == OP_RESPONSE && self.lazy_response_count > 0 {
             self.lazy_response_count -= 1;
-            self.parse_op_response().await?;
+            self.parse_op_response_tracked().await?;
             opcode = utils::bytes_to_buint32(&self.recv_packets(4).await?);
         }
 
@@ -1308,7 +1395,7 @@ impl WireProtocolAsync {
                 0,
             )))
         } else {
-            self.parse_op_response().await
+            self.parse_op_response_tracked().await
         }
     }
 
@@ -1321,7 +1408,7 @@ impl WireProtocolAsync {
             opcode = utils::bytes_to_buint32(&self.recv_packets(4).await?);
         }
         if opcode == OP_RESPONSE {
-            self.parse_op_response().await?; // error
+            self.parse_op_response_tracked().await?; // error
             panic!("sql response error"); // not reach
         }
 
@@ -1430,5 +1517,30 @@ impl WireProtocolAsync {
 
         blr_list.write(&[255, 76]).await?;
         Ok((values_list, blr_list))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AsyncProtocolState;
+
+    #[test]
+    fn outstanding_response_makes_protocol_unsynchronized() {
+        let mut state = AsyncProtocolState::default();
+        state.request_sent();
+
+        assert!(state.ensure_synchronized(0).is_err());
+        state.response_received();
+        assert!(state.ensure_synchronized(0).is_ok());
+    }
+
+    #[test]
+    fn lazy_responses_are_allowed_before_next_response() {
+        let mut state = AsyncProtocolState::default();
+        state.request_sent();
+
+        assert!(state.ensure_synchronized(1).is_ok());
+        state.response_received();
+        assert!(state.ensure_synchronized(0).is_ok());
     }
 }

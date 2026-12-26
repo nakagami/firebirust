@@ -53,6 +53,12 @@ pub struct ConnectionAsync {
 }
 
 impl ConnectionAsync {
+    #[cfg(test)]
+    pub(crate) async fn _send_unanswered_request(&self) -> Result<(), Error> {
+        let mut wp = self.wp.borrow_mut();
+        wp.op_transaction(false).await
+    }
+
     pub async fn connect(
         host: &str,
         port: u16,
@@ -578,6 +584,8 @@ impl ConnectionAsync {
     }
 
     async fn drain_pending_cleanups(&self) -> Result<(), Error> {
+        self.wp.borrow().ensure_synchronized()?;
+
         loop {
             let stmt_handle = self.pending_statement_drops.borrow_mut().pop_front();
             let Some(stmt_handle) = stmt_handle else {

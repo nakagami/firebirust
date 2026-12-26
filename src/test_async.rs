@@ -412,6 +412,15 @@ async fn test_connnect_async() {
         .get(0)
         .unwrap();
     assert_eq!(count, 1);
+    drop(stmt);
+
+    let canceled_conn = ConnectionAsync::connect_url(&conn_string).await.unwrap();
+    canceled_conn._send_unanswered_request().await.unwrap();
+    assert!(matches!(
+        canceled_conn.commit().await,
+        Err(Error::IoError(error))
+            if error.kind() == std::io::ErrorKind::ConnectionAborted
+    ));
 }
 
 #[test]
