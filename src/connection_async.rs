@@ -23,7 +23,7 @@
 #![allow(dead_code)]
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use super::array::{array_type_from_blr, ArrayDimension, ArrayMeta};
 use super::cellvalue::CellValue;
@@ -36,10 +36,14 @@ use super::wireprotocol_async::*;
 use super::xsqlvar::XSQLVar;
 use super::*;
 
+const DSQL_DROP: i32 = 2;
+
 pub struct ConnectionAsync {
     wp: RefCell<WireProtocolAsync>,
     trans_handle: i32, // transaction for operating from connection methods
     resolving_array_meta: Cell<bool>,
+    pending_statement_drops: RefCell<VecDeque<i32>>,
+    pending_transaction_rollbacks: RefCell<VecDeque<i32>>,
     pub host: String,
     pub port: u16,
     pub username: String,
@@ -82,6 +86,8 @@ impl ConnectionAsync {
             wp: RefCell::new(wp),
             trans_handle,
             resolving_array_meta: Cell::new(false),
+            pending_statement_drops: RefCell::new(VecDeque::new()),
+            pending_transaction_rollbacks: RefCell::new(VecDeque::new()),
             host: host.to_string(),
             port,
             username: username.to_string(),
@@ -151,6 +157,8 @@ impl ConnectionAsync {
             wp: RefCell::new(wp),
             trans_handle,
             resolving_array_meta: Cell::new(false),
+            pending_statement_drops: RefCell::new(VecDeque::new()),
+            pending_transaction_rollbacks: RefCell::new(VecDeque::new()),
             host: conn_params.host,
             port: conn_params.port,
             username: conn_params.username,
@@ -165,6 +173,7 @@ impl ConnectionAsync {
         query: &str,
         trans_handle: i32,
     ) -> Result<(), Error> {
+        self.drain_pending_cleanups().await?;
         let mut wp = self.wp.borrow_mut();
         wp.op_exec_immediate(trans_handle, query).await?;
         wp.op_response().await?;
@@ -184,6 +193,7 @@ impl ConnectionAsync {
         trans_handle: i32,
         autocommit: bool,
     ) -> Result<(), Error> {
+        self.drain_pending_cleanups().await?;
         let mut stmt = {
             let mut wp = self.wp.borrow_mut();
             wp.op_allocate_statement().await?;
@@ -226,8 +236,17 @@ impl ConnectionAsync {
     }
 
     pub(crate) async fn _commit(&self, trans_handle: i32) -> Result<(), Error> {
+        self.drain_pending_cleanups().await?;
         let mut wp = self.wp.borrow_mut();
         wp.op_commit_retaining(trans_handle).await?;
+        wp.op_response().await?;
+        Ok(())
+    }
+
+    pub(crate) async fn _commit_transaction(&self, trans_handle: i32) -> Result<(), Error> {
+        self.drain_pending_cleanups().await?;
+        let mut wp = self.wp.borrow_mut();
+        wp.op_commit(trans_handle).await?;
         wp.op_response().await?;
         Ok(())
     }
@@ -237,6 +256,7 @@ impl ConnectionAsync {
     }
 
     pub(crate) async fn _begin_trans(&mut self) -> Result<i32, Error> {
+        self.drain_pending_cleanups().await?;
         let mut wp = self.wp.borrow_mut();
         wp.op_transaction(false).await?;
         let (trans_handle, _, _) = wp.op_response().await?;
@@ -244,8 +264,17 @@ impl ConnectionAsync {
     }
 
     pub(crate) async fn _rollback(&mut self, trans_handle: i32) -> Result<(), Error> {
+        self.drain_pending_cleanups().await?;
         let mut wp = self.wp.borrow_mut();
         wp.op_rollback_retaining(trans_handle).await?;
+        wp.op_response().await?;
+        Ok(())
+    }
+
+    pub(crate) async fn _rollback_transaction(&self, trans_handle: i32) -> Result<(), Error> {
+        self.drain_pending_cleanups().await?;
+        let mut wp = self.wp.borrow_mut();
+        wp.op_rollback(trans_handle).await?;
         wp.op_response().await?;
         Ok(())
     }
@@ -259,6 +288,7 @@ impl ConnectionAsync {
         query: &str,
         trans_handle: i32,
     ) -> Result<(i32, u32, Vec<XSQLVar>), Error> {
+        self.drain_pending_cleanups().await?;
         let mut wp = self.wp.borrow_mut();
         wp.op_allocate_statement().await?;
 
@@ -331,6 +361,7 @@ impl ConnectionAsync {
         trans_handle: i32,
         xsqlda: &mut [XSQLVar],
     ) -> Result<(), Error> {
+        self.drain_pending_cleanups().await?;
         if self.resolving_array_meta.get() {
             return Ok(());
         }
@@ -442,6 +473,7 @@ impl ConnectionAsync {
         array_id: &[u8],
         meta: &ArrayMeta,
     ) -> Result<CellValue, Error> {
+        self.drain_pending_cleanups().await?;
         let mut wp = self.wp.borrow_mut();
         wp.get_array_slice(trans_handle, array_id, meta).await
     }
@@ -452,6 +484,7 @@ impl ConnectionAsync {
         data: &[u8],
         element_count: usize,
     ) -> Result<Vec<u8>, Error> {
+        self.drain_pending_cleanups().await?;
         let mut wp = self.wp.borrow_mut();
         wp.put_array_slice(self.trans_handle, meta, data, element_count).await
     }
@@ -488,6 +521,7 @@ impl ConnectionAsync {
         stmt_type: u32,
         params: &[(Vec<u8>, Vec<u8>, bool)],
     ) -> Result<usize, Error> {
+        self.drain_pending_cleanups().await?;
         let mut wp = self.wp.borrow_mut();
         wp.op_execute(stmt_handle, trans_handle, params).await?;
         wp.op_response().await?;
@@ -500,6 +534,7 @@ impl ConnectionAsync {
         blr: &Vec<u8>,
         xsqlda: &[XSQLVar],
     ) -> Result<(Vec<Vec<CellValue>>, bool), Error> {
+        self.drain_pending_cleanups().await?;
         let mut wp = self.wp.borrow_mut();
         wp.op_fetch(stmt_handle, &blr).await?;
         wp.op_fetch_response(xsqlda).await
@@ -510,24 +545,60 @@ impl ConnectionAsync {
         blob_id: &Vec<u8>,
         trans_handle: i32,
     ) -> Result<Vec<u8>, Error> {
+        self.drain_pending_cleanups().await?;
         let mut wp = self.wp.borrow_mut();
         wp.get_blob_segments(blob_id, trans_handle).await
     }
 
-    pub(crate) async fn _free_statement(&self, stmt_handle: i32, drop_type: i32) -> () {
+    pub(crate) async fn _free_statement(
+        &self,
+        stmt_handle: i32,
+        drop_type: i32,
+    ) -> Result<(), Error> {
         let mut wp = self.wp.borrow_mut();
-        wp.op_free_statement(stmt_handle, drop_type).await.unwrap();
+        wp.op_free_statement(stmt_handle, drop_type).await?;
         if (wp.accept_type & PTYPE_MASK) == PTYPE_LAZY_SEND {
             wp.lazy_response_count += 1;
         } else {
-            wp.op_response().await.unwrap();
+            wp.op_response().await?;
         }
+        Ok(())
     }
 
-    // methods for Transaction
-    pub(crate) async fn drop_transaction(&self, trans_handle: i32) -> () {
-        let mut wp = self.wp.borrow_mut();
-        wp.op_rollback(trans_handle).await.unwrap();
-        wp.op_response().await.unwrap();
+    pub(crate) fn enqueue_statement_drop(&self, stmt_handle: i32) {
+        self.pending_statement_drops
+            .borrow_mut()
+            .push_back(stmt_handle);
+    }
+
+    pub(crate) fn enqueue_transaction_rollback(&self, trans_handle: i32) {
+        self.pending_transaction_rollbacks
+            .borrow_mut()
+            .push_back(trans_handle);
+    }
+
+    async fn drain_pending_cleanups(&self) -> Result<(), Error> {
+        loop {
+            let stmt_handle = self.pending_statement_drops.borrow_mut().pop_front();
+            let Some(stmt_handle) = stmt_handle else {
+                break;
+            };
+            self._free_statement(stmt_handle, DSQL_DROP).await?;
+        }
+
+        loop {
+            let trans_handle = self
+                .pending_transaction_rollbacks
+                .borrow_mut()
+                .pop_front();
+            let Some(trans_handle) = trans_handle else {
+                break;
+            };
+            let mut wp = self.wp.borrow_mut();
+            wp.op_rollback(trans_handle).await?;
+            wp.op_response().await?;
+        }
+
+        Ok(())
     }
 }

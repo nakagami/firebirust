@@ -311,7 +311,34 @@ async fn test_connnect_async() {
 
     drop(stmt);
     trans.rollback().await.unwrap();
+    assert!(trans.commit().await.is_err());
     drop(trans);
+
+    {
+        let mut trans = conn.transaction().await.unwrap();
+        trans
+            .execute(
+                "insert into foo(a, b) values (?, ?)",
+                (8, "dropped-transaction"),
+            )
+            .await
+            .unwrap();
+    }
+
+    let mut stmt = conn
+        .prepare("select count(*) from foo where a = 8")
+        .await
+        .unwrap();
+    let count: i64 = stmt
+        .query(())
+        .await
+        .unwrap()
+        .next()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    assert_eq!(count, 0);
+    stmt.close().await.unwrap();
 
     {
         let mut trans = conn.transaction().await.unwrap();
@@ -336,6 +363,12 @@ async fn test_connnect_async() {
             .await
             .unwrap();
         trans.rollback().await.unwrap();
+        assert!(
+            trans
+                .execute("insert into foo(a, b) values (9, 'inactive')", ())
+                .await
+                .is_err()
+        );
     }
 
     let mut stmt = conn
@@ -361,6 +394,7 @@ async fn test_connnect_async() {
             .await
             .unwrap();
         trans.commit().await.unwrap();
+        assert!(trans.rollback().await.is_err());
     }
 
     drop(conn);

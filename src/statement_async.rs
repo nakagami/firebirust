@@ -42,6 +42,7 @@ pub struct StatementAsync<'conn> {
     pub(crate) xsqlda: Vec<XSQLVar>,
     autocommit: bool,
     params: Vec<(Vec<u8>, Vec<u8>, bool)>,
+    active: bool,
 }
 
 impl StatementAsync<'_> {
@@ -61,6 +62,15 @@ impl StatementAsync<'_> {
             xsqlda,
             autocommit,
             params: Vec::new(),
+            active: true,
+        }
+    }
+
+    fn ensure_active(&self) -> Result<(), Error> {
+        if self.active {
+            Ok(())
+        } else {
+            Err(super::error::ValueError::new("statement is closed").into())
         }
     }
 
@@ -131,6 +141,7 @@ impl StatementAsync<'_> {
     }
 
     pub async fn query<P: Params>(&mut self, params: P) -> Result<QueryResult, Error> {
+        self.ensure_active()?;
         params.__bind_in_async(self)?;
         let affected_rows = self
             .conn
@@ -146,7 +157,7 @@ impl StatementAsync<'_> {
             rows = self.fetch_records(self.trans_handle).await?;
             self.conn
                 ._free_statement(self.stmt_handle, DSQL_CLOSE)
-                .await;
+                .await?;
         } else if self.autocommit {
             // commit automatically
             self.conn.commit().await?;
@@ -165,6 +176,15 @@ impl StatementAsync<'_> {
 
     pub async fn execute<P: Params>(&mut self, params: P) -> Result<(), Error> {
         self.query(params).await?;
+        Ok(())
+    }
+
+    pub async fn close(mut self) -> Result<(), Error> {
+        self.ensure_active()?;
+        self.conn
+            ._free_statement(self.stmt_handle, DSQL_DROP)
+            .await?;
+        self.active = false;
         Ok(())
     }
 
@@ -209,5 +229,13 @@ impl StatementAsync<'_> {
 
     fn calc_blr(&self) -> Vec<u8> {
         statement::calc_blr(&self.xsqlda)
+    }
+}
+
+impl Drop for StatementAsync<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            self.conn.enqueue_statement_drop(self.stmt_handle);
+        }
     }
 }

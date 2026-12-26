@@ -28,35 +28,68 @@ use super::statement_async::StatementAsync;
 pub struct TransactionAsync<'conn> {
     conn: &'conn mut ConnectionAsync,
     trans_handle: i32,
+    active: bool,
 }
 
 impl TransactionAsync<'_> {
     pub async fn new(conn: &mut ConnectionAsync) -> Result<TransactionAsync<'_>, Error> {
         let trans_handle = conn._begin_trans().await?;
-        Ok(TransactionAsync { conn, trans_handle })
+        Ok(TransactionAsync {
+            conn,
+            trans_handle,
+            active: true,
+        })
+    }
+
+    fn ensure_active(&self) -> Result<(), Error> {
+        if self.active {
+            Ok(())
+        } else {
+            Err(super::error::ValueError::new(
+                "transaction is no longer active",
+            )
+            .into())
+        }
     }
 
     pub async fn execute_batch(&mut self, query: &str) -> Result<(), Error> {
+        self.ensure_active()?;
         self.conn._execute_batch(query, self.trans_handle).await
     }
 
     pub async fn execute<P: Params>(&mut self, query: &str, params: P) -> Result<(), Error> {
+        self.ensure_active()?;
         self.conn
             ._execute(query, params, self.trans_handle, false)
             .await
     }
 
     pub async fn commit(&mut self) -> Result<(), Error> {
-        self.conn._commit(self.trans_handle).await
+        self.ensure_active()?;
+        self.conn._commit_transaction(self.trans_handle).await?;
+        self.active = false;
+        Ok(())
     }
 
     pub async fn rollback(&mut self) -> Result<(), Error> {
-        self.conn._rollback(self.trans_handle).await
+        self.ensure_active()?;
+        self.conn._rollback_transaction(self.trans_handle).await?;
+        self.active = false;
+        Ok(())
     }
 
     pub async fn prepare(&mut self, query: &str) -> Result<StatementAsync<'_>, Error> {
+        self.ensure_active()?;
         self.conn
             ._prepare_with_autocommit(query, self.trans_handle, false)
             .await
+    }
+}
+
+impl Drop for TransactionAsync<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            self.conn.enqueue_transaction_rollback(self.trans_handle);
+        }
     }
 }
