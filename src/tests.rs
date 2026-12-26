@@ -522,7 +522,8 @@ fn test_issue264() {
         result.is_err(),
         "expected an error after server exception, but query() succeeded"
     );
-    let err_msg = format!("{:?}", result.err().unwrap());
+    let error = result.err().unwrap();
+    let err_msg = format!("{}", error);
     assert!(
         !err_msg.contains("opFetchResponse:Internal Error"),
         "error should not be the generic fallback: {}",
@@ -533,6 +534,12 @@ fn test_issue264() {
         "error should contain the Firebird exception message: {}",
         err_msg
     );
+    match error {
+        Error::FirebirdError(error) => {
+            assert!(!error.gds_codes.is_empty());
+        }
+        _ => panic!("expected a Firebird error"),
+    }
 }
 
 #[test]

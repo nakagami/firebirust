@@ -24,7 +24,7 @@
 
 use hex;
 use num_bigint::BigInt;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::prelude::*;
 
 use super::array::*;
@@ -188,10 +188,13 @@ impl WireProtocol {
         Ok(v)
     }
 
-    fn parse_status_vector(&mut self) -> Result<(HashSet<u32>, i32, String), Error> {
+    fn parse_status_vector(
+        &mut self,
+    ) -> Result<(Vec<u32>, i32, Option<String>, String), Error> {
         let mut sql_code: i32 = 0;
         let mut gds_code: u32 = 0;
-        let mut gds_codes: HashSet<u32> = HashSet::new();
+        let mut gds_codes: Vec<u32> = Vec::new();
+        let mut sql_state = None;
         let mut num_arg = 0;
         let mut message = String::new();
 
@@ -201,7 +204,7 @@ impl WireProtocol {
                 ISC_ARG_GDS => {
                     gds_code = utils::bytes_to_buint32(&self.recv_packets(4)?);
                     if gds_code != 0 {
-                        gds_codes.insert(gds_code);
+                        gds_codes.push(gds_code);
                         message.push_str(errmsgs::error_message_by_id(gds_code));
                         num_arg = 0;
                     }
@@ -229,7 +232,8 @@ impl WireProtocol {
                 }
                 ISC_ARG_SQL_STATE => {
                     let nbytes = utils::bytes_to_buint32(&self.recv_packets(4)?);
-                    self.recv_packets_alignment(nbytes as usize)?; // skip status code
+                    let raw = self.recv_packets_alignment(nbytes as usize)?;
+                    sql_state = Some(utils::bytes_to_str(&raw).trim_end_matches('\0').to_string());
                 }
                 _ => break,
             }
@@ -237,7 +241,7 @@ impl WireProtocol {
             n = utils::bytes_to_buint32(&self.recv_packets(4)?);
         }
 
-        Ok((gds_codes, sql_code, message))
+        Ok((gds_codes, sql_code, sql_state, message))
     }
 
     pub(crate) fn parse_op_response(&mut self) -> Result<(i32, Vec<u8>, Vec<u8>), Error> {
@@ -246,10 +250,12 @@ impl WireProtocol {
         let nbytes = utils::bytes_to_buint32(&self.recv_packets(4)?);
         let buf: Vec<u8> = self.recv_packets_alignment(nbytes as usize)?;
 
-        let (gds_codes, sql_code, message) = self.parse_status_vector()?;
+        let (gds_codes, sql_code, sql_state, message) = self.parse_status_vector()?;
 
         if gds_codes.len() > 0 || sql_code != 0 {
-            Err(Error::FirebirdError(FirebirdError::new(&message, sql_code)))
+            Err(Error::FirebirdError(FirebirdError::with_details(
+                &message, sql_code, sql_state, gds_codes,
+            )))
         } else {
             Ok((h, oid, buf))
         }
@@ -273,7 +279,10 @@ impl WireProtocol {
         }
         if opcode == OP_RESPONSE {
             self.parse_op_response()?; // error
-            panic!("connection error"); // not reach
+            return Err(Error::FirebirdError(FirebirdError::new(
+                "unexpected response while connecting",
+                0,
+            )));
         }
 
         self.recv_packets(3)?;
@@ -281,7 +290,12 @@ impl WireProtocol {
         self.accept_architecture = utils::bytes_to_buint32(&self.recv_packets(4)?) as i32;
         self.accept_type = utils::bytes_to_buint32(&self.recv_packets(4)?);
 
-        assert!(opcode == OP_COND_ACCEPT || opcode == OP_ACCEPT_DATA);
+        if opcode != OP_COND_ACCEPT && opcode != OP_ACCEPT_DATA {
+            return Err(Error::ValueError(ValueError::new(&format!(
+                "unexpected connect response opcode: {}",
+                opcode
+            ))));
+        }
 
         let mut ln: usize = utils::bytes_to_buint32(&self.recv_packets(4)?) as usize;
         let mut data = self.recv_packets_alignment(ln)?;
@@ -297,7 +311,12 @@ impl WireProtocol {
         ln = utils::bytes_to_buint32(&self.recv_packets(4)?) as usize;
         self.recv_packets_alignment(ln)?;
 
-        assert!(&self.accept_plugin_name == "Srp" || &self.accept_plugin_name == "Srp256");
+        if self.accept_plugin_name != "Srp" && self.accept_plugin_name != "Srp256" {
+            return Err(Error::ValueError(ValueError::new(&format!(
+                "unsupported authentication plugin: {}",
+                self.accept_plugin_name
+            ))));
+        }
 
         if data.len() == 0 {
             self.op_cont_auth(&utils::big_int_to_bytes(client_public))?;
@@ -426,7 +445,12 @@ impl WireProtocol {
                 }
                 ISC_INFO_TRUNCATED => return Ok(index as isize),
                 ISC_INFO_SQL_DESCRIBE_END => { /* NOTHING */ }
-                _ => panic!("protocol sequence fail!"),
+                _ => {
+                    return Err(Error::ValueError(ValueError::new(&format!(
+                        "unknown SQL describe item: {}",
+                        item
+                    ))));
+                }
             }
 
             item = buf[i]
@@ -1280,7 +1304,10 @@ impl WireProtocol {
         }
         if opcode == OP_RESPONSE {
             self.parse_op_response()?; // error
-            panic!("sql response error"); // not reach
+            return Err(Error::FirebirdError(FirebirdError::new(
+                "unexpected SQL response",
+                0,
+            )));
         }
 
         let count = utils::bytes_to_buint32(&self.recv_packets(4)?);

@@ -123,7 +123,9 @@ impl Connection {
             &client_secret,
         )?;
 
-        let page_size: u32 = conn_options["page_size"].parse().unwrap();
+        let page_size: u32 = conn_options["page_size"].parse().map_err(|_| {
+            Error::ValueError(super::error::ValueError::new("invalid page_size"))
+        })?;
 
         wp.op_create(
             &conn_params.db_name,

@@ -32,6 +32,30 @@ pub enum Error {
     UrlError(UrlError),
 }
 
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::IoError(err) => write!(f, "I/O error: {}", err),
+            Error::FirebirdError(err) => err.fmt(f),
+            Error::ValueError(err) => err.fmt(f),
+            Error::ParamError(err) => err.fmt(f),
+            Error::UrlError(err) => err.fmt(f),
+        }
+    }
+}
+
+impl error::Error for Error {
+    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+        match self {
+            Error::IoError(err) => Some(err),
+            Error::FirebirdError(err) => Some(err),
+            Error::ValueError(err) => Some(err),
+            Error::ParamError(err) => Some(err),
+            Error::UrlError(err) => Some(err),
+        }
+    }
+}
+
 impl From<UrlError> for Error {
     fn from(err: UrlError) -> Error {
         Error::UrlError(err)
@@ -54,14 +78,44 @@ impl From<FirebirdError> for Error {
 pub struct FirebirdError {
     pub message: String,
     pub sql_code: i32,
+    pub sql_state: Option<String>,
+    pub gds_codes: Vec<u32>,
 }
 
 impl FirebirdError {
     pub fn new(message: &str, sql_code: i32) -> FirebirdError {
-        let message = message.to_string();
-        FirebirdError { message, sql_code }
+        FirebirdError::with_details(message, sql_code, None, Vec::new())
+    }
+
+    pub fn with_details(
+        message: &str,
+        sql_code: i32,
+        sql_state: Option<String>,
+        gds_codes: Vec<u32>,
+    ) -> FirebirdError {
+        FirebirdError {
+            message: message.to_string(),
+            sql_code,
+            sql_state,
+            gds_codes,
+        }
     }
 }
+
+impl fmt::Display for FirebirdError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Firebird error (SQLCODE {})", self.sql_code)?;
+        if let Some(sql_state) = &self.sql_state {
+            write!(f, ", SQLSTATE {}", sql_state)?;
+        }
+        if !self.gds_codes.is_empty() {
+            write!(f, ", GDSCODE {:?}", self.gds_codes)?;
+        }
+        write!(f, ": {}", self.message)
+    }
+}
+
+impl error::Error for FirebirdError {}
 
 impl From<ValueError> for Error {
     fn from(x: ValueError) -> Error {
@@ -82,6 +136,14 @@ impl ValueError {
     }
 }
 
+impl fmt::Display for ValueError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl error::Error for ValueError {}
+
 #[derive(Eq, PartialEq, Clone, Debug)]
 pub struct ParamError {
     pub message: String,
@@ -94,6 +156,14 @@ impl ParamError {
         }
     }
 }
+
+impl fmt::Display for ParamError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl error::Error for ParamError {}
 
 #[derive(Eq, PartialEq, Clone)]
 pub enum UrlError {
@@ -145,5 +215,35 @@ impl fmt::Debug for UrlError {
 impl From<ParseError> for UrlError {
     fn from(x: ParseError) -> UrlError {
         UrlError::ParseError(x)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn firebird_error_display_includes_structured_diagnostics() {
+        let error = FirebirdError::with_details(
+            "constraint failed",
+            -803,
+            Some("23000".to_string()),
+            vec![335544665],
+        );
+
+        let rendered = error.to_string();
+        assert!(rendered.contains("SQLCODE -803"));
+        assert!(rendered.contains("SQLSTATE 23000"));
+        assert!(rendered.contains("GDSCODE [335544665]"));
+        assert!(rendered.contains("constraint failed"));
+    }
+
+    #[test]
+    fn top_level_error_implements_standard_error() {
+        fn assert_error(_: &dyn std::error::Error) {}
+
+        let error = Error::ValueError(ValueError::new("invalid value"));
+        assert_error(&error);
+        assert_eq!(error.to_string(), "invalid value");
     }
 }
