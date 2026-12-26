@@ -265,6 +265,25 @@ async fn test_connnect_async() {
 
     // Transction
     let mut conn = ConnectionAsync::connect_url(&conn_string).await.unwrap();
+    {
+        let mut trans = conn
+            .transaction_with_statement(
+                "SET TRANSACTION READ ONLY WAIT ISOLATION LEVEL SNAPSHOT",
+            )
+            .await
+            .unwrap();
+        let mut stmt = trans.prepare("select count(*) from foo").await.unwrap();
+        let count: i64 = stmt.query(()).await.unwrap().next().unwrap().get(0).unwrap();
+        assert_eq!(count, 3);
+        drop(stmt);
+        assert!(
+            trans
+                .execute("insert into foo(a, b) values (20, 'read-only')", ())
+                .await
+                .is_err()
+        );
+    }
+
     let expects: [Foo; 1] = [Foo {
         a: 2,
         b: "A".to_string(),

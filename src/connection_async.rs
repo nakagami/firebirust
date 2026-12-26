@@ -288,9 +288,14 @@ impl ConnectionAsync {
     }
 
     pub(crate) async fn _begin_trans(&mut self) -> Result<i32, Error> {
+        self._begin_trans_with_tpb(crate::transaction_parameters::DEFAULT_TRANSACTION_TPB)
+            .await
+    }
+
+    async fn _begin_trans_with_tpb(&mut self, tpb: &[u8]) -> Result<i32, Error> {
         self.drain_pending_cleanups().await?;
         let mut wp = self.wp.borrow_mut();
-        wp.op_transaction(false).await?;
+        wp.op_transaction_with_tpb(tpb).await?;
         let (trans_handle, _, _) = wp.op_response().await?;
         Ok(trans_handle)
     }
@@ -298,6 +303,20 @@ impl ConnectionAsync {
     /// Begin an explicit, non-autocommit transaction and return its handle.
     pub async fn begin_transaction(&mut self) -> Result<i32, Error> {
         self._begin_trans().await
+    }
+
+    /// Begin an explicit transaction using a raw Firebird transaction parameter buffer.
+    pub async fn begin_transaction_with_tpb(&mut self, tpb: &[u8]) -> Result<i32, Error> {
+        self._begin_trans_with_tpb(tpb).await
+    }
+
+    /// Begin an explicit transaction from a `SET TRANSACTION` statement.
+    pub async fn begin_transaction_with_statement(
+        &mut self,
+        statement: &str,
+    ) -> Result<i32, Error> {
+        let tpb = crate::transaction_parameters::parse_transaction_statement(statement)?;
+        self._begin_trans_with_tpb(&tpb).await
     }
 
     pub(crate) async fn _rollback(&mut self, trans_handle: i32) -> Result<(), Error> {
@@ -602,6 +621,22 @@ impl ConnectionAsync {
 
     pub async fn transaction(&mut self) -> Result<TransactionAsync<'_>, Error> {
         TransactionAsync::new(self).await
+    }
+
+    /// Begin a transaction using a raw Firebird transaction parameter buffer.
+    pub async fn transaction_with_tpb(
+        &mut self,
+        tpb: &[u8],
+    ) -> Result<TransactionAsync<'_>, Error> {
+        TransactionAsync::new_with_tpb(self, tpb).await
+    }
+
+    /// Begin a transaction using a `SET TRANSACTION` statement.
+    pub async fn transaction_with_statement(
+        &mut self,
+        statement: &str,
+    ) -> Result<TransactionAsync<'_>, Error> {
+        TransactionAsync::new_with_statement(self, statement).await
     }
 
     /// Drop the database attached to this connection.

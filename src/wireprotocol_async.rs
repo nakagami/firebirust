@@ -988,9 +988,14 @@ impl WireProtocolAsync {
             ]
         };
 
+        self.op_transaction_with_tpb(&tpb).await
+    }
+
+    pub async fn op_transaction_with_tpb(&mut self, tpb: &[u8]) -> Result<(), Error> {
+        crate::transaction_parameters::validate_tpb(tpb)?;
         self.pack_u32(OP_TRANSACTION).await;
         self.pack_u32(self.db_handle as u32).await;
-        self.pack_bytes(&tpb).await;
+        self.pack_bytes(tpb).await;
         self.send_packets().await?;
 
         Ok(())

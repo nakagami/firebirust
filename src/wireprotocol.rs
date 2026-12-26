@@ -927,9 +927,14 @@ impl WireProtocol {
             ]
         };
 
+        self.op_transaction_with_tpb(&tpb)
+    }
+
+    pub fn op_transaction_with_tpb(&mut self, tpb: &[u8]) -> Result<(), Error> {
+        crate::transaction_parameters::validate_tpb(tpb)?;
         self.pack_u32(OP_TRANSACTION);
         self.pack_u32(self.db_handle as u32);
-        self.pack_bytes(&tpb);
+        self.pack_bytes(tpb);
         self.send_packets()?;
 
         Ok(())

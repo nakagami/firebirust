@@ -250,10 +250,30 @@ impl Connection {
     }
 
     pub(crate) fn _begin_trans(&mut self) -> Result<i32, Error> {
+        self._begin_trans_with_tpb(crate::transaction_parameters::DEFAULT_TRANSACTION_TPB)
+    }
+
+    fn _begin_trans_with_tpb(&mut self, tpb: &[u8]) -> Result<i32, Error> {
         let mut wp = self.wp.borrow_mut();
-        wp.op_transaction(false)?;
+        wp.op_transaction_with_tpb(tpb)?;
         let (trans_handle, _, _) = wp.op_response()?;
         Ok(trans_handle)
+    }
+
+    /// Begin an explicit, non-autocommit transaction and return its handle.
+    pub fn begin_transaction(&mut self) -> Result<i32, Error> {
+        self._begin_trans()
+    }
+
+    /// Begin an explicit transaction using a raw Firebird transaction parameter buffer.
+    pub fn begin_transaction_with_tpb(&mut self, tpb: &[u8]) -> Result<i32, Error> {
+        self._begin_trans_with_tpb(tpb)
+    }
+
+    /// Begin an explicit transaction from a `SET TRANSACTION` statement.
+    pub fn begin_transaction_with_statement(&mut self, statement: &str) -> Result<i32, Error> {
+        let tpb = crate::transaction_parameters::parse_transaction_statement(statement)?;
+        self._begin_trans_with_tpb(&tpb)
     }
 
     pub(crate) fn _rollback(&mut self, trans_handle: i32) -> Result<(), Error> {
@@ -491,6 +511,16 @@ impl Connection {
 
     pub fn transaction(&mut self) -> Result<Transaction<'_>, Error> {
         Transaction::new(self)
+    }
+
+    /// Begin a transaction using a raw Firebird transaction parameter buffer.
+    pub fn transaction_with_tpb(&mut self, tpb: &[u8]) -> Result<Transaction<'_>, Error> {
+        Transaction::new_with_tpb(self, tpb)
+    }
+
+    /// Begin a transaction using a `SET TRANSACTION` statement.
+    pub fn transaction_with_statement(&mut self, statement: &str) -> Result<Transaction<'_>, Error> {
+        Transaction::new_with_statement(self, statement)
     }
 
     // methods for Statement

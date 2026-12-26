@@ -42,6 +42,30 @@ impl Transaction<'_> {
         })
     }
 
+    pub fn new_with_tpb<'a>(
+        conn: &'a mut Connection,
+        tpb: &[u8],
+    ) -> Result<Transaction<'a>, Error> {
+        let trans_handle = conn.begin_transaction_with_tpb(tpb)?;
+        Ok(Transaction {
+            conn,
+            trans_handle,
+            active: true,
+        })
+    }
+
+    pub fn new_with_statement<'a>(
+        conn: &'a mut Connection,
+        statement: &str,
+    ) -> Result<Transaction<'a>, Error> {
+        let trans_handle = conn.begin_transaction_with_statement(statement)?;
+        Ok(Transaction {
+            conn,
+            trans_handle,
+            active: true,
+        })
+    }
+
     fn ensure_active(&self) -> Result<(), Error> {
         if self.active {
             Ok(())

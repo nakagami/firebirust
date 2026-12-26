@@ -42,6 +42,30 @@ impl TransactionAsync<'_> {
         })
     }
 
+    pub async fn new_with_tpb<'a>(
+        conn: &'a mut ConnectionAsync,
+        tpb: &[u8],
+    ) -> Result<TransactionAsync<'a>, Error> {
+        let trans_handle = conn.begin_transaction_with_tpb(tpb).await?;
+        Ok(TransactionAsync {
+            conn,
+            trans_handle,
+            active: true,
+        })
+    }
+
+    pub async fn new_with_statement<'a>(
+        conn: &'a mut ConnectionAsync,
+        statement: &str,
+    ) -> Result<TransactionAsync<'a>, Error> {
+        let trans_handle = conn.begin_transaction_with_statement(statement).await?;
+        Ok(TransactionAsync {
+            conn,
+            trans_handle,
+            active: true,
+        })
+    }
+
     fn ensure_active(&self) -> Result<(), Error> {
         if self.active {
             Ok(())
