@@ -395,6 +395,56 @@ fn test_connnect() {
     for (i, foo) in foo_iter.enumerate() {
         assert_eq!(foo.unwrap(), expects[i]);
     }
+
+    drop(stmt);
+    trans.rollback().unwrap();
+    drop(trans);
+
+    {
+        let mut trans = conn.transaction().unwrap();
+        trans
+            .execute(
+                "insert into foo(a, b) values (?, ?)",
+                (4, "rolled-back-execute"),
+            )
+            .unwrap();
+        {
+            let mut stmt = trans
+                .prepare("insert into foo(a, b) values (?, ?)")
+                .unwrap();
+            stmt.execute((5, "rolled-back-prepare")).unwrap();
+        }
+        trans
+            .execute_batch(
+                "insert into foo(a, b) values (6, 'rolled-back-execute-batch')",
+            )
+            .unwrap();
+        trans.rollback().unwrap();
+    }
+
+    let mut stmt = conn
+        .prepare("select count(*) from foo where a in (4, 5, 6)")
+        .unwrap();
+    let count: i64 = stmt.query(()).unwrap().next().unwrap().get(0).unwrap();
+    assert_eq!(count, 0);
+
+    drop(stmt);
+    conn.commit().unwrap();
+    {
+        let mut trans = conn.transaction().unwrap();
+        trans
+            .execute("insert into foo(a, b) values (?, ?)", (7, "committed"))
+            .unwrap();
+        trans.commit().unwrap();
+    }
+
+    drop(conn);
+    let mut conn = Connection::connect_url(&conn_string).unwrap();
+    let mut stmt = conn
+        .prepare("select count(*) from foo where a = 7")
+        .unwrap();
+    let count: i64 = stmt.query(()).unwrap().next().unwrap().get(0).unwrap();
+    assert_eq!(count, 1);
 }
 
 // test_issue264 verifies that when a server-side error occurs after at least

@@ -308,6 +308,76 @@ async fn test_connnect_async() {
     for (i, foo) in foo_iter.enumerate() {
         assert_eq!(foo.unwrap(), expects[i]);
     }
+
+    drop(stmt);
+    trans.rollback().await.unwrap();
+    drop(trans);
+
+    {
+        let mut trans = conn.transaction().await.unwrap();
+        trans
+            .execute(
+                "insert into foo(a, b) values (?, ?)",
+                (4, "rolled-back-execute"),
+            )
+            .await
+            .unwrap();
+        {
+            let mut stmt = trans
+                .prepare("insert into foo(a, b) values (?, ?)")
+                .await
+                .unwrap();
+            stmt.execute((5, "rolled-back-prepare")).await.unwrap();
+        }
+        trans
+            .execute_batch(
+                "insert into foo(a, b) values (6, 'rolled-back-execute-batch')",
+            )
+            .await
+            .unwrap();
+        trans.rollback().await.unwrap();
+    }
+
+    let mut stmt = conn
+        .prepare("select count(*) from foo where a in (4, 5, 6)")
+        .await
+        .unwrap();
+    let count: i64 = stmt
+        .query(())
+        .await
+        .unwrap()
+        .next()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    assert_eq!(count, 0);
+    drop(stmt);
+    conn.commit().await.unwrap();
+
+    {
+        let mut trans = conn.transaction().await.unwrap();
+        trans
+            .execute("insert into foo(a, b) values (?, ?)", (7, "committed"))
+            .await
+            .unwrap();
+        trans.commit().await.unwrap();
+    }
+
+    drop(conn);
+    let mut conn = ConnectionAsync::connect_url(&conn_string).await.unwrap();
+    let mut stmt = conn
+        .prepare("select count(*) from foo where a = 7")
+        .await
+        .unwrap();
+    let count: i64 = stmt
+        .query(())
+        .await
+        .unwrap()
+        .next()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    assert_eq!(count, 1);
 }
 
 #[test]

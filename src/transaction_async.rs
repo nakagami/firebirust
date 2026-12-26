@@ -41,7 +41,9 @@ impl TransactionAsync<'_> {
     }
 
     pub async fn execute<P: Params>(&mut self, query: &str, params: P) -> Result<(), Error> {
-        self.conn._execute(query, params, self.trans_handle).await
+        self.conn
+            ._execute(query, params, self.trans_handle, false)
+            .await
     }
 
     pub async fn commit(&mut self) -> Result<(), Error> {
@@ -53,6 +55,8 @@ impl TransactionAsync<'_> {
     }
 
     pub async fn prepare(&mut self, query: &str) -> Result<StatementAsync<'_>, Error> {
-        self.conn._prepare(query, self.trans_handle).await
+        self.conn
+            ._prepare_with_autocommit(query, self.trans_handle, false)
+            .await
     }
 }

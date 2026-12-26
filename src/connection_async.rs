@@ -169,15 +169,12 @@ impl ConnectionAsync {
         wp.op_exec_immediate(trans_handle, query).await?;
         wp.op_response().await?;
 
-        // commit automatically
-        wp.op_commit_retaining(trans_handle).await?;
-        wp.op_response().await?;
-
         Ok(())
     }
 
     pub async fn execute_batch(&mut self, query: &str) -> Result<(), Error> {
-        self._execute_batch(query, self.trans_handle).await
+        self._execute_batch(query, self.trans_handle).await?;
+        self.commit().await
     }
 
     pub(crate) async fn _execute<P: Params>(
@@ -185,6 +182,7 @@ impl ConnectionAsync {
         query: &str,
         params: P,
         trans_handle: i32,
+        autocommit: bool,
     ) -> Result<(), Error> {
         let mut stmt = {
             let mut wp = self.wp.borrow_mut();
@@ -208,7 +206,14 @@ impl ConnectionAsync {
             let (_, buf, _) = wp.op_response().await?;
             let (stmt_type, xsqlda) = wp.parse_xsqlda(&buf, stmt_handle).await?;
 
-            StatementAsync::new(self, trans_handle, stmt_handle, stmt_type, xsqlda, true)
+            StatementAsync::new(
+                self,
+                trans_handle,
+                stmt_handle,
+                stmt_type,
+                xsqlda,
+                autocommit,
+            )
         };
 
         stmt.execute(params).await?;
@@ -217,7 +222,7 @@ impl ConnectionAsync {
     }
 
     pub async fn execute<P: Params>(&mut self, query: &str, params: P) -> Result<(), Error> {
-        self._execute(query, params, self.trans_handle).await
+        self._execute(query, params, self.trans_handle, true).await
     }
 
     pub(crate) async fn _commit(&self, trans_handle: i32) -> Result<(), Error> {
@@ -293,10 +298,11 @@ impl ConnectionAsync {
         ))
     }
 
-    pub async fn _prepare(
+    pub(crate) async fn _prepare_with_autocommit(
         &mut self,
         query: &str,
         trans_handle: i32,
+        autocommit: bool,
     ) -> Result<StatementAsync<'_>, Error> {
         let (stmt_handle, stmt_type, mut xsqlda) = self._prepare_raw(query, trans_handle).await?;
         self._resolve_array_meta(trans_handle, &mut xsqlda).await?;
@@ -307,8 +313,17 @@ impl ConnectionAsync {
             stmt_handle,
             stmt_type,
             xsqlda,
-            true, // autocommit is true
+            autocommit,
         ))
+    }
+
+    pub async fn _prepare(
+        &mut self,
+        query: &str,
+        trans_handle: i32,
+    ) -> Result<StatementAsync<'_>, Error> {
+        self._prepare_with_autocommit(query, trans_handle, true)
+            .await
     }
 
     pub(crate) async fn _resolve_array_meta(

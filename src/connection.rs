@@ -156,15 +156,12 @@ impl Connection {
         wp.op_exec_immediate(trans_handle, query)?;
         wp.op_response()?;
 
-        // commit automatically
-        wp.op_commit_retaining(trans_handle)?;
-        wp.op_response()?;
-
         Ok(())
     }
 
     pub fn execute_batch(&mut self, query: &str) -> Result<(), Error> {
-        self._execute_batch(query, self.trans_handle)
+        self._execute_batch(query, self.trans_handle)?;
+        self.commit()
     }
 
     pub(crate) fn _execute<P: Params>(
@@ -172,6 +169,7 @@ impl Connection {
         query: &str,
         params: P,
         trans_handle: i32,
+        autocommit: bool,
     ) -> Result<(), Error> {
         let mut stmt = {
             let mut wp = self.wp.borrow_mut();
@@ -194,7 +192,14 @@ impl Connection {
             let (_, buf, _) = wp.op_response()?;
             let (stmt_type, xsqlda) = wp.parse_xsqlda(&buf, stmt_handle)?;
 
-            Statement::new(self, trans_handle, stmt_handle, stmt_type, xsqlda, true)
+            Statement::new(
+                self,
+                trans_handle,
+                stmt_handle,
+                stmt_type,
+                xsqlda,
+                autocommit,
+            )
         };
 
         stmt.execute(params)?;
@@ -203,7 +208,7 @@ impl Connection {
     }
 
     pub fn execute<P: Params>(&mut self, query: &str, params: P) -> Result<(), Error> {
-        self._execute(query, params, self.trans_handle)
+        self._execute(query, params, self.trans_handle, true)
     }
 
     pub(crate) fn _commit(&self, trans_handle: i32) -> Result<(), Error> {
@@ -278,7 +283,12 @@ impl Connection {
         ))
     }
 
-    pub fn _prepare(&mut self, query: &str, trans_handle: i32) -> Result<Statement<'_>, Error> {
+    pub(crate) fn _prepare_with_autocommit(
+        &mut self,
+        query: &str,
+        trans_handle: i32,
+        autocommit: bool,
+    ) -> Result<Statement<'_>, Error> {
         let (stmt_handle, stmt_type, mut xsqlda) = self._prepare_raw(query, trans_handle)?;
         self._resolve_array_meta(trans_handle, &mut xsqlda)?;
 
@@ -288,8 +298,12 @@ impl Connection {
             stmt_handle,
             stmt_type,
             xsqlda,
-            true, // autocommit is true
+            autocommit,
         ))
+    }
+
+    pub fn _prepare(&mut self, query: &str, trans_handle: i32) -> Result<Statement<'_>, Error> {
+        self._prepare_with_autocommit(query, trans_handle, true)
     }
 
     pub(crate) fn _resolve_array_meta(
