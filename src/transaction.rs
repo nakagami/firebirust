@@ -28,32 +28,57 @@ use super::statement::Statement;
 pub struct Transaction<'conn> {
     conn: &'conn mut Connection,
     trans_handle: i32,
+    active: bool,
 }
 
 impl Transaction<'_> {
     pub fn new(conn: &mut Connection) -> Result<Transaction<'_>, Error> {
         let trans_handle = conn._begin_trans()?;
-        Ok(Transaction { conn, trans_handle })
+        Ok(Transaction {
+            conn,
+            trans_handle,
+            active: true,
+        })
+    }
+
+    fn ensure_active(&self) -> Result<(), Error> {
+        if self.active {
+            Ok(())
+        } else {
+            Err(super::error::ValueError::new(
+                "transaction is no longer active",
+            )
+            .into())
+        }
     }
 
     pub fn execute_batch(&mut self, query: &str) -> Result<(), Error> {
+        self.ensure_active()?;
         self.conn._execute_batch(query, self.trans_handle)
     }
 
     pub fn execute<P: Params>(&mut self, query: &str, params: P) -> Result<(), Error> {
+        self.ensure_active()?;
         self.conn
             ._execute(query, params, self.trans_handle, false)
     }
 
     pub fn commit(&mut self) -> Result<(), Error> {
-        self.conn._commit(self.trans_handle)
+        self.ensure_active()?;
+        self.conn._commit_transaction(self.trans_handle)?;
+        self.active = false;
+        Ok(())
     }
 
     pub fn rollback(&mut self) -> Result<(), Error> {
-        self.conn._rollback(self.trans_handle)
+        self.ensure_active()?;
+        self.conn._rollback_transaction(self.trans_handle)?;
+        self.active = false;
+        Ok(())
     }
 
     pub fn prepare(&mut self, query: &str) -> Result<Statement<'_>, Error> {
+        self.ensure_active()?;
         self.conn
             ._prepare_with_autocommit(query, self.trans_handle, false)
     }
@@ -61,6 +86,8 @@ impl Transaction<'_> {
 
 impl Drop for Transaction<'_> {
     fn drop(&mut self) {
-        self.conn.drop_transaction(self.trans_handle);
+        if self.active {
+            let _ = self.conn.drop_transaction(self.trans_handle);
+        }
     }
 }

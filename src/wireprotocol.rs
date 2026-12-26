@@ -1393,7 +1393,8 @@ impl WireProtocol {
 
 impl Drop for WireProtocol {
     fn drop(&mut self) {
-        self.op_detach().unwrap();
-        let _ = self.op_response();
+        if self.op_detach().is_ok() {
+            let _ = self.op_response();
+        }
     }
 }

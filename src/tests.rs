@@ -398,6 +398,7 @@ fn test_connnect() {
 
     drop(stmt);
     trans.rollback().unwrap();
+    assert!(trans.commit().is_err());
     drop(trans);
 
     {
@@ -420,6 +421,7 @@ fn test_connnect() {
             )
             .unwrap();
         trans.rollback().unwrap();
+        assert!(trans.execute("insert into foo(a, b) values (8, 'inactive')", ()).is_err());
     }
 
     let mut stmt = conn
@@ -436,6 +438,7 @@ fn test_connnect() {
             .execute("insert into foo(a, b) values (?, ?)", (7, "committed"))
             .unwrap();
         trans.commit().unwrap();
+        assert!(trans.rollback().is_err());
     }
 
     drop(conn);

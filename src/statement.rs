@@ -136,7 +136,8 @@ impl Statement<'_> {
         let mut rows: VecDeque<Vec<CellValue>> = VecDeque::new();
         if self.stmt_type == ISC_INFO_SQL_STMT_SELECT {
             rows = self.fetch_records(self.trans_handle)?;
-            self.conn._free_statement(self.stmt_handle, DSQL_CLOSE);
+            self.conn
+                ._free_statement(self.stmt_handle, DSQL_CLOSE)?;
         } else if self.autocommit {
             // commit automatically
             self.conn.commit()?;
@@ -253,7 +254,7 @@ pub(crate) fn calc_blr(xsqlda: &[XSQLVar]) -> Vec<u8> {
 
 impl Drop for Statement<'_> {
     fn drop(&mut self) {
-        self.conn._free_statement(self.stmt_handle, DSQL_DROP);
+        let _ = self.conn._free_statement(self.stmt_handle, DSQL_DROP);
     }
 }
 
