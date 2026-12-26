@@ -481,8 +481,19 @@ fn test_connnect() {
     assert!(stmt.query_optional((10,)).unwrap().is_some());
 
     drop(stmt);
-    let mut stmt = conn.prepare("select a from foo where a >= 2").unwrap();
+    let mut stmt = conn
+        .prepare("select a from foo where a >= 2 order by a")
+        .unwrap();
     assert!(stmt.query_one(()).is_err());
+    let first = stmt.query_stream(()).unwrap().next().unwrap().unwrap();
+    assert!(first.get::<i32>(0).is_ok());
+
+    let ids: Vec<i32> = stmt
+        .query_stream(())
+        .unwrap()
+        .map(|row| row.unwrap().get(0).unwrap())
+        .collect();
+    assert_eq!(ids, vec![2, 3, 7, 10]);
 }
 
 // test_issue264 verifies that when a server-side error occurs after at least

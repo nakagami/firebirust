@@ -434,10 +434,22 @@ async fn test_connnect_async() {
     stmt.close().await.unwrap();
 
     let mut stmt = conn
-        .prepare("select a from foo where a >= 2")
+        .prepare("select a from foo where a >= 2 order by a")
         .await
         .unwrap();
     assert!(stmt.query_one(()).await.is_err());
+    {
+        let mut rows = stmt.query_stream(()).await.unwrap();
+        assert!(rows.next().await.unwrap().unwrap().get::<i32>(0).is_ok());
+    }
+
+    let mut rows = stmt.query_stream(()).await.unwrap();
+    let mut ids = Vec::new();
+    while let Some(row) = rows.next().await {
+        ids.push(row.unwrap().get::<i32>(0).unwrap());
+    }
+    assert_eq!(ids, vec![2, 3, 7, 10]);
+    drop(rows);
     stmt.close().await.unwrap();
 
     let canceled_conn = ConnectionAsync::connect_url(&conn_string).await.unwrap();

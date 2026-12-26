@@ -84,20 +84,14 @@ impl Statement<'_> {
         Ok(())
     }
 
-    fn fetch_records(&self, trans_handle: i32) -> Result<VecDeque<Vec<CellValue>>, Error> {
-        let mut rows = VecDeque::new();
+    fn fetch_segment(
+        &self,
+        trans_handle: i32,
+    ) -> Result<(Vec<Vec<CellValue>>, bool), Error> {
         let blr = self.calc_blr();
+        let (mut rows, more_data) = self.conn._fetch(self.stmt_handle, &blr, &self.xsqlda)?;
 
-        loop {
-            let (rows_segment, more_data) =
-                self.conn._fetch(self.stmt_handle, &blr, &self.xsqlda)?;
-            rows.extend(rows_segment);
-            if !more_data {
-                break;
-            }
-        }
-
-        for row in rows.iter_mut() {
+        for row in &mut rows {
             for (i, cell) in row.iter_mut().enumerate() {
                 match cell {
                     CellValue::BlobBinary(blob_id) => {
@@ -123,7 +117,18 @@ impl Statement<'_> {
             }
         }
 
-        Ok(rows)
+        Ok((rows, more_data))
+    }
+
+    fn fetch_records(&self, trans_handle: i32) -> Result<VecDeque<Vec<CellValue>>, Error> {
+        let mut rows = VecDeque::new();
+        loop {
+            let (segment, more_data) = self.fetch_segment(trans_handle)?;
+            rows.extend(segment);
+            if !more_data {
+                return Ok(rows);
+            }
+        }
     }
 
     fn __query(&mut self) -> Result<QueryResult, Error> {
@@ -184,6 +189,25 @@ impl Statement<'_> {
         self.query(params)?.into_optional()
     }
 
+    pub fn query_stream<P: Params>(
+        &mut self,
+        params: P,
+    ) -> Result<StreamedRows<'_, '_>, Error> {
+        if self.stmt_type != ISC_INFO_SQL_STMT_SELECT {
+            return Err(Error::ValueError(super::error::ValueError::new(
+                "query_stream requires a SELECT statement",
+            )));
+        }
+        params.__bind_in(self)?;
+        self.conn._execute_statement(
+            self.trans_handle,
+            self.stmt_handle,
+            self.stmt_type,
+            self.params.as_slice(),
+        )?;
+        Ok(StreamedRows::new(self))
+    }
+
     pub fn column_count(&self) -> usize {
         self.xsqlda.len()
     }
@@ -225,6 +249,75 @@ impl Statement<'_> {
 
     fn calc_blr(&self) -> Vec<u8> {
         calc_blr(&self.xsqlda)
+    }
+}
+
+pub struct StreamedRows<'stmt, 'conn> {
+    statement: &'stmt Statement<'conn>,
+    rows: VecDeque<Row>,
+    more_data: bool,
+    closed: bool,
+    failed: bool,
+}
+
+impl<'stmt, 'conn> StreamedRows<'stmt, 'conn> {
+    fn new(statement: &'stmt Statement<'conn>) -> Self {
+        StreamedRows {
+            statement,
+            rows: VecDeque::new(),
+            more_data: true,
+            closed: false,
+            failed: false,
+        }
+    }
+
+    fn close(&mut self) {
+        if !self.closed {
+            self.closed = true;
+            let _ = self
+                .statement
+                .conn
+                ._free_statement(self.statement.stmt_handle, DSQL_CLOSE);
+        }
+    }
+}
+
+impl Iterator for StreamedRows<'_, '_> {
+    type Item = Result<Row, Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if let Some(row) = self.rows.pop_front() {
+            return Some(Ok(row));
+        }
+        if self.failed || !self.more_data {
+            self.close();
+            return None;
+        }
+
+        match self
+            .statement
+            .fetch_segment(self.statement.trans_handle)
+        {
+            Ok((rows, more_data)) => {
+                self.more_data = more_data;
+                self.rows.extend(rows.into_iter().map(Row::new));
+                if !more_data {
+                    self.close();
+                }
+                self.rows.pop_front().map(Ok)
+            }
+            Err(error) => {
+                self.failed = true;
+                self.close();
+                Some(Err(error))
+            }
+        }
+    }
+}
+
+impl Drop for StreamedRows<'_, '_> {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 

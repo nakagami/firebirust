@@ -53,6 +53,11 @@ pub use crate::connection::Connection;
 pub use crate::connection_async::ConnectionAsync;
 pub use crate::error::Error;
 pub use crate::param::{Param, ToSqlParam};
+pub use crate::query_result::{QueryResult, Row};
+pub use crate::statement::{Statement, StreamedRows};
+pub use crate::statement_async::{StatementAsync, StreamedRowsAsync};
+pub use crate::transaction::Transaction;
+pub use crate::transaction_async::TransactionAsync;
 
 // Column type
 pub const SQL_TYPE_TEXT: u32 = 452;

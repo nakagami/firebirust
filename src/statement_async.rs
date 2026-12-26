@@ -93,22 +93,17 @@ impl StatementAsync<'_> {
         Ok(())
     }
 
-    async fn fetch_records(&self, trans_handle: i32) -> Result<VecDeque<Vec<CellValue>>, Error> {
-        let mut rows = VecDeque::new();
+    async fn fetch_segment(
+        &self,
+        trans_handle: i32,
+    ) -> Result<(Vec<Vec<CellValue>>, bool), Error> {
         let blr = self.calc_blr();
+        let (mut rows, more_data) = self
+            .conn
+            ._fetch(self.stmt_handle, &blr, &self.xsqlda)
+            .await?;
 
-        loop {
-            let (rows_segment, more_data) = self
-                .conn
-                ._fetch(self.stmt_handle, &blr, &self.xsqlda)
-                .await?;
-            rows.extend(rows_segment);
-            if !more_data {
-                break;
-            }
-        }
-
-        for row in rows.iter_mut() {
+        for row in &mut rows {
             for (i, cell) in row.iter_mut().enumerate() {
                 match cell {
                     CellValue::BlobBinary(blob_id) => {
@@ -137,7 +132,18 @@ impl StatementAsync<'_> {
             }
         }
 
-        Ok(rows)
+        Ok((rows, more_data))
+    }
+
+    async fn fetch_records(&self, trans_handle: i32) -> Result<VecDeque<Vec<CellValue>>, Error> {
+        let mut rows = VecDeque::new();
+        loop {
+            let (segment, more_data) = self.fetch_segment(trans_handle).await?;
+            rows.extend(segment);
+            if !more_data {
+                return Ok(rows);
+            }
+        }
     }
 
     pub async fn query<P: Params>(&mut self, params: P) -> Result<QueryResult, Error> {
@@ -192,6 +198,27 @@ impl StatementAsync<'_> {
 
     pub async fn query_optional<P: Params>(&mut self, params: P) -> Result<Option<Row>, Error> {
         self.query(params).await?.into_optional()
+    }
+
+    pub async fn query_stream<P: Params>(
+        &mut self,
+        params: P,
+    ) -> Result<StreamedRowsAsync<'_, '_>, Error> {
+        if self.stmt_type != ISC_INFO_SQL_STMT_SELECT {
+            return Err(Error::ValueError(super::error::ValueError::new(
+                "query_stream requires a SELECT statement",
+            )));
+        }
+        params.__bind_in_async(self)?;
+        self.conn
+            ._execute_statement(
+                self.trans_handle,
+                self.stmt_handle,
+                self.stmt_type,
+                self.params.as_slice(),
+            )
+            .await?;
+        Ok(StreamedRowsAsync::new(self))
     }
 
     pub async fn close(mut self) -> Result<(), Error> {
@@ -251,6 +278,87 @@ impl Drop for StatementAsync<'_> {
     fn drop(&mut self) {
         if self.active {
             self.conn.enqueue_statement_drop(self.stmt_handle);
+        }
+    }
+}
+
+pub struct StreamedRowsAsync<'stmt, 'conn> {
+    statement: &'stmt StatementAsync<'conn>,
+    rows: VecDeque<Row>,
+    more_data: bool,
+    closed: bool,
+    failed: bool,
+}
+
+impl<'stmt, 'conn> StreamedRowsAsync<'stmt, 'conn> {
+    fn new(statement: &'stmt StatementAsync<'conn>) -> Self {
+        StreamedRowsAsync {
+            statement,
+            rows: VecDeque::new(),
+            more_data: true,
+            closed: false,
+            failed: false,
+        }
+    }
+
+    pub async fn next(&mut self) -> Option<Result<Row, Error>> {
+        loop {
+            if let Some(row) = self.rows.pop_front() {
+                return Some(Ok(row));
+            }
+            if self.failed || !self.more_data {
+                if let Err(error) = self.close().await {
+                    return Some(Err(error));
+                }
+                return None;
+            }
+
+            match self
+                .statement
+                .fetch_segment(self.statement.trans_handle)
+                .await
+            {
+                Ok((rows, more_data)) => {
+                    self.more_data = more_data;
+                    self.rows.extend(rows.into_iter().map(Row::new));
+                    if !more_data {
+                        if let Err(error) = self.close().await {
+                            self.failed = true;
+                            return Some(Err(error));
+                        }
+                    }
+                }
+                Err(error) => {
+                    self.failed = true;
+                    self.statement
+                        .conn
+                        .enqueue_statement_close(self.statement.stmt_handle);
+                    self.closed = true;
+                    return Some(Err(error));
+                }
+            }
+        }
+    }
+
+    pub async fn close(&mut self) -> Result<(), Error> {
+        if self.closed {
+            return Ok(());
+        }
+        self.closed = true;
+        self.statement
+            .conn
+            ._free_statement(self.statement.stmt_handle, DSQL_CLOSE)
+            .await
+    }
+}
+
+impl Drop for StreamedRowsAsync<'_, '_> {
+    fn drop(&mut self) {
+        if !self.closed {
+            self.statement
+                .conn
+                .enqueue_statement_close(self.statement.stmt_handle);
+            self.closed = true;
         }
     }
 }

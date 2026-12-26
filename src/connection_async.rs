@@ -38,11 +38,13 @@ use super::xsqlvar::XSQLVar;
 use super::*;
 
 const DSQL_DROP: i32 = 2;
+const DSQL_CLOSE: i32 = 1;
 
 pub struct ConnectionAsync {
     wp: RefCell<WireProtocolAsync>,
     trans_handle: i32, // transaction for operating from connection methods
     resolving_array_meta: Cell<bool>,
+    pending_statement_closes: RefCell<VecDeque<i32>>,
     pending_statement_drops: RefCell<VecDeque<i32>>,
     pending_transaction_rollbacks: RefCell<VecDeque<i32>>,
     pub host: String,
@@ -93,6 +95,7 @@ impl ConnectionAsync {
             wp: RefCell::new(wp),
             trans_handle,
             resolving_array_meta: Cell::new(false),
+            pending_statement_closes: RefCell::new(VecDeque::new()),
             pending_statement_drops: RefCell::new(VecDeque::new()),
             pending_transaction_rollbacks: RefCell::new(VecDeque::new()),
             host: host.to_string(),
@@ -166,6 +169,7 @@ impl ConnectionAsync {
             wp: RefCell::new(wp),
             trans_handle,
             resolving_array_meta: Cell::new(false),
+            pending_statement_closes: RefCell::new(VecDeque::new()),
             pending_statement_drops: RefCell::new(VecDeque::new()),
             pending_transaction_rollbacks: RefCell::new(VecDeque::new()),
             host: conn_params.host,
@@ -599,6 +603,12 @@ impl ConnectionAsync {
             .push_back(stmt_handle);
     }
 
+    pub(crate) fn enqueue_statement_close(&self, stmt_handle: i32) {
+        self.pending_statement_closes
+            .borrow_mut()
+            .push_back(stmt_handle);
+    }
+
     pub(crate) fn enqueue_transaction_rollback(&self, trans_handle: i32) {
         self.pending_transaction_rollbacks
             .borrow_mut()
@@ -607,6 +617,14 @@ impl ConnectionAsync {
 
     async fn drain_pending_cleanups(&self) -> Result<(), Error> {
         self.wp.borrow().ensure_synchronized()?;
+
+        loop {
+            let stmt_handle = self.pending_statement_closes.borrow_mut().pop_front();
+            let Some(stmt_handle) = stmt_handle else {
+                break;
+            };
+            self._free_statement(stmt_handle, DSQL_CLOSE).await?;
+        }
 
         loop {
             let stmt_handle = self.pending_statement_drops.borrow_mut().pop_front();

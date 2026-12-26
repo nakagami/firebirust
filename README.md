@@ -89,6 +89,26 @@ let b: String = row.get(0).unwrap();
 Statement and connection `execute_with_result` methods return a `QueryResult`
 with `rows_affected()` while retaining the existing `execute` API.
 
+Large result sets can be consumed incrementally with `query_stream`. The
+synchronous iterator yields `Result<Row, Error>` values:
+
+```
+let mut stmt = conn.prepare("select a from foo order by a").unwrap();
+for row in stmt.query_stream(()).unwrap() {
+    let a: i32 = row.unwrap().get(0).unwrap();
+}
+```
+
+For asynchronous connections, call `next().await` on the returned cursor:
+
+```
+let mut stmt = conn.prepare("select a from foo order by a").await.unwrap();
+let mut rows = stmt.query_stream(()).await.unwrap();
+while let Some(row) = rows.next().await {
+    let a: i32 = row.unwrap().get(0).unwrap();
+}
+```
+
 Execute Query and map
 ```
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
