@@ -126,6 +126,7 @@ pub struct WireProtocol {
 
     accept_plugin_name: String,
     auth_data: Option<Vec<u8>>,
+    pub(crate) wire_crypt_version: u32,
 
     // Time Zone
     timezone: String,
@@ -145,6 +146,7 @@ impl WireProtocol {
             lazy_response_count: 0,
             accept_plugin_name: "".to_string(),
             auth_data: None,
+            wire_crypt_version: 0,
             timezone: timezone.to_string(),
         })
     }
@@ -198,6 +200,11 @@ impl WireProtocol {
         v.push(0);
         v.push(0);
         v.push(0);
+        if wire_crypt {
+            v.push(CNCT_WIRECRYPT_VERSION);
+            v.push(4);
+            v.extend(2u32.to_le_bytes());
+        }
         v.push(CNCT_USER_VERIFICATION);
         v.push(0);
 
@@ -400,17 +407,21 @@ impl WireProtocol {
             &self.accept_plugin_name,
         );
 
-        let (encrypt_plugin, nonce) = if opcode == OP_COND_ACCEPT {
+        let (encrypt_plugin, nonce, wirecrypt_version) = if opcode == OP_COND_ACCEPT {
             self.op_cont_auth(&auth_data)?;
             let (_, _, buf) = self.op_response()?;
-            utils::guess_wire_crypt(&buf)
+            let parsed = utils::parse_wire_crypt(&buf);
+            self.wire_crypt_version = parsed.2.min(2);
+            parsed
         } else {
-            (Vec::new(), Vec::new())
+            (Vec::new(), Vec::new(), 1)
         };
         if encrypt_plugin != b"" && options["wire_crypt"] == "true" && session_key != b"" {
             self.op_crypt(&encrypt_plugin)?;
+            let (read_key, write_key) =
+                utils::derive_wire_crypt_keys(&session_key, wirecrypt_version >= 2);
             self.channel
-                .set_crypt_key(&encrypt_plugin, &session_key, &nonce);
+                .set_crypt_keys(&encrypt_plugin, &read_key, &write_key, &nonce);
             self.op_response()?;
         } else {
             self.auth_data = Some(auth_data); // use in op_attach(), op_create()

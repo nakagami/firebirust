@@ -53,6 +53,7 @@ pub struct ConnectionAsync {
     pub password: String,
     pub db_name: String,
     conn_options: HashMap<String, String>,
+    pub wire_crypt_version: u32,
 }
 
 impl ConnectionAsync {
@@ -90,6 +91,7 @@ impl ConnectionAsync {
 
         wp.op_transaction(true).await?;
         let (trans_handle, _, _) = wp.op_response().await?;
+        let wire_crypt_version = wp.wire_crypt_version;
 
         Ok(ConnectionAsync {
             wp: RefCell::new(wp),
@@ -104,6 +106,7 @@ impl ConnectionAsync {
             password: password.to_string(),
             db_name: db_name.to_string(),
             conn_options: conn_options.clone(),
+            wire_crypt_version,
         })
     }
 
@@ -164,6 +167,7 @@ impl ConnectionAsync {
 
         wp.op_transaction(true).await?;
         let (trans_handle, _, _) = wp.op_response().await?;
+        let wire_crypt_version = wp.wire_crypt_version;
 
         Ok(ConnectionAsync {
             wp: RefCell::new(wp),
@@ -178,6 +182,7 @@ impl ConnectionAsync {
             password: conn_params.password,
             db_name: conn_params.db_name,
             conn_options,
+            wire_crypt_version,
         })
     }
 
