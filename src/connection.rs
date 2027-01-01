@@ -47,6 +47,7 @@ pub struct Connection {
     pub password: String,
     pub db_name: String,
     pub conn_options: HashMap<String, String>,
+    pub wire_crypt_version: u32,
 }
 
 impl Connection {
@@ -75,6 +76,7 @@ impl Connection {
 
         wp.op_transaction(true)?;
         let (trans_handle, _, _) = wp.op_response()?;
+        let wire_crypt_version = wp.wire_crypt_version;
 
         Ok(Connection {
             wp: RefCell::new(wp),
@@ -86,6 +88,7 @@ impl Connection {
             password: password.to_string(),
             db_name: db_name.to_string(),
             conn_options: conn_options.clone(),
+            wire_crypt_version,
         })
     }
 
@@ -140,6 +143,7 @@ impl Connection {
 
         wp.op_transaction(true)?;
         let (trans_handle, _, _) = wp.op_response()?;
+        let wire_crypt_version = wp.wire_crypt_version;
 
         Ok(Connection {
             wp: RefCell::new(wp),
@@ -151,6 +155,7 @@ impl Connection {
             password: conn_params.password,
             db_name: conn_params.db_name,
             conn_options,
+            wire_crypt_version,
         })
     }
 

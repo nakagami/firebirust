@@ -26,7 +26,6 @@ use async_net::TcpStream;
 use crypto::digest::Digest;
 use crypto::sha2::Sha256;
 use futures_lite::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use hex;
 use std::io;
 
 async fn write_all_bytes_async<W: AsyncWrite + Unpin>(
@@ -54,16 +53,25 @@ impl WireChannelAsync {
         })
     }
 
-    pub fn set_crypt_key(&mut self, plugin: &[u8], key: &[u8], nonce: &[u8]) {
+    pub fn set_crypt_keys(
+        &mut self,
+        plugin: &[u8],
+        read_key: &[u8],
+        write_key: &[u8],
+        nonce: &[u8],
+    ) {
         if plugin == b"ChaCha64" || plugin == b"ChaCha" {
-            let mut hasher = Sha256::new();
-            hasher.input(&key);
-            let key = &hex::decode(hasher.result_str()).unwrap();
-            self.read_trans = Some(Box::new(ChaCha::new(key, nonce)));
-            self.write_trans = Some(Box::new(ChaCha::new(key, nonce)));
+            let mut read_hasher = Sha256::new();
+            read_hasher.input(read_key);
+            let read_key = hex::decode(read_hasher.result_str()).unwrap();
+            let mut write_hasher = Sha256::new();
+            write_hasher.input(write_key);
+            let write_key = hex::decode(write_hasher.result_str()).unwrap();
+            self.read_trans = Some(Box::new(ChaCha::new(&read_key, nonce)));
+            self.write_trans = Some(Box::new(ChaCha::new(&write_key, nonce)));
         } else if plugin == b"Arc4" {
-            self.read_trans = Some(Box::new(Arc4::new(key)));
-            self.write_trans = Some(Box::new(Arc4::new(key)));
+            self.read_trans = Some(Box::new(Arc4::new(read_key)));
+            self.write_trans = Some(Box::new(Arc4::new(write_key)));
         }
     }
 

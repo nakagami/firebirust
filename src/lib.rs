@@ -325,6 +325,7 @@ pub(crate) const CNCT_PLUGIN_NAME: u8 = 8;
 pub(crate) const CNCT_LOGIN: u8 = 9;
 pub(crate) const CNCT_PLUGIN_LIST: u8 = 10;
 pub(crate) const CNCT_CLIENT_CRYPT: u8 = 11;
+pub(crate) const CNCT_WIRECRYPT_VERSION: u8 = 12;
 
 pub const ISC_TPB_VERSION1: u8 = 1;
 pub const ISC_TPB_VERSION3: u8 = 3;

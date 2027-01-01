@@ -361,9 +361,10 @@ pub fn convert_time(hour: u32, minute: u32, second: u32, nanosecond: u32) -> [u8
     bint32_to_bytes(n as i32)
 }
 
-pub fn guess_wire_crypt(buf: &[u8]) -> (Vec<u8>, Vec<u8>) {
+pub fn parse_wire_crypt(buf: &[u8]) -> (Vec<u8>, Vec<u8>, u32) {
     let mut available_plugins: Vec<&str> = vec![];
     let mut plugin_nonce = vec![];
+    let mut wirecrypt_version = 1;
 
     let mut i: usize = 0;
     while i < buf.len() {
@@ -385,26 +386,57 @@ pub fn guess_wire_crypt(buf: &[u8]) -> (Vec<u8>, Vec<u8>) {
             }
         } else if k == 3 {
             plugin_nonce.push(v);
+        } else if k == 4 {
+            let version = bytes_to_uint32(v);
+            // Before versioned negotiation, tag 4 was a boolean indicating
+            // support for direction-specific keys.
+            wirecrypt_version = if version == 1 { 2 } else { version };
         }
     }
     if available_plugins.contains(&"ChaCha64") {
         for nonce in &plugin_nonce {
             if nonce.len() >= 9 && &nonce[0..9] == b"ChaCha64\x00" {
-                return (b"ChaCha64".to_vec(), nonce[9..].to_vec());
+                return (b"ChaCha64".to_vec(), nonce[9..].to_vec(), wirecrypt_version);
             }
         }
     }
     if available_plugins.contains(&"ChaCha") {
         for nonce in &plugin_nonce {
             if nonce.len() >= 19 && &nonce[0..7] == b"ChaCha\x00" {
-                return (b"ChaCha".to_vec(), nonce[7..19].to_vec());
+                return (b"ChaCha".to_vec(), nonce[7..19].to_vec(), wirecrypt_version);
             }
         }
     }
     if available_plugins.contains(&"Arc4") {
-        return (b"Arc4".to_vec(), vec![]);
+        return (b"Arc4".to_vec(), vec![], wirecrypt_version);
     }
-    (vec![], vec![])
+    (vec![], vec![], wirecrypt_version)
+}
+
+pub fn guess_wire_crypt(buf: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let (plugin, nonce, _) = parse_wire_crypt(buf);
+    (plugin, nonce)
+}
+
+pub fn derive_wire_crypt_keys(session_key: &[u8], dual: bool) -> (Vec<u8>, Vec<u8>) {
+    if !dual {
+        return (session_key.to_vec(), session_key.to_vec());
+    }
+
+    use crypto::digest::Digest;
+    use crypto::sha2::Sha256;
+
+    let mut read_hasher = Sha256::new();
+    read_hasher.input(b"ClientDirection");
+    read_hasher.input(session_key);
+    let read_key = hex::decode(read_hasher.result_str()).unwrap();
+
+    let mut write_hasher = Sha256::new();
+    write_hasher.input(b"ServerDirection");
+    write_hasher.input(session_key);
+    let write_key = hex::decode(write_hasher.result_str()).unwrap();
+
+    (read_key, write_key)
 }
 
 #[cfg(test)]
@@ -496,5 +528,62 @@ mod tests {
         let (plugin, nonce) = guess_wire_crypt(&buf);
         assert_eq!(plugin, b"ChaCha");
         assert_eq!(nonce, b"0123456789ab");
+    }
+
+    #[test]
+    fn test_parse_wire_crypt_dual_key_version() {
+        let mut buf = b"\x00\x09Symmetric\x01\x08ChaCha64\x03\x11ChaCha64\x00nonce123".to_vec();
+        buf.extend([4, 4, 2, 0, 0, 0]);
+
+        assert_eq!(
+            parse_wire_crypt(&buf),
+            (b"ChaCha64".to_vec(), b"nonce123".to_vec(), 2)
+        );
+    }
+
+    #[test]
+    fn test_parse_wire_crypt_legacy_dual_key_flag() {
+        let mut buf = b"\x00\x09Symmetric\x01\x04Arc4".to_vec();
+        buf.extend([4, 4, 1, 0, 0, 0]);
+
+        let (plugin, nonce, version) = parse_wire_crypt(&buf);
+        assert_eq!((plugin, nonce, version), (b"Arc4".to_vec(), vec![], 2));
+
+        let session_key: Vec<u8> = (0..16).collect();
+        let (read_key, write_key) = derive_wire_crypt_keys(&session_key, version >= 2);
+        assert_ne!(read_key, session_key);
+        assert_ne!(write_key, session_key);
+        assert_ne!(read_key, write_key);
+    }
+
+    #[test]
+    fn test_parse_wire_crypt_shared_key_fallback() {
+        let buf = b"\x00\x09Symmetric\x01\x04Arc4";
+        let (plugin, nonce, version) = parse_wire_crypt(buf);
+        assert_eq!((plugin, nonce, version), (b"Arc4".to_vec(), vec![], 1));
+
+        let session_key: Vec<u8> = (0..16).collect();
+        assert_eq!(
+            derive_wire_crypt_keys(&session_key, version >= 2),
+            (session_key.clone(), session_key)
+        );
+    }
+
+    #[test]
+    fn test_derive_wire_crypt_keys() {
+        let session_key: Vec<u8> = (0..16).collect();
+        let (read_key, write_key) = derive_wire_crypt_keys(&session_key, true);
+        assert_eq!(
+            hex::encode(read_key),
+            "a8a3a36e6502d6298e9f10873dff01451f55c07f50f964d5b81c2dde4909d1bf"
+        );
+        assert_eq!(
+            hex::encode(write_key),
+            "436507c240a7d4bc9cc2108bbd1d5ab2e1e915405e182abab8aa2629f964e296"
+        );
+        assert_eq!(
+            derive_wire_crypt_keys(&session_key, false),
+            (session_key.clone(), session_key)
+        );
     }
 }
